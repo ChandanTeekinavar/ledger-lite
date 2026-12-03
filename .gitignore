@@ -1,0 +1,43 @@
+# --- Secrets / local config (commit only the .env.example files) ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# --- Python ---
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+.mypy_cache/
+.ruff_cache/
+
+# --- .NET ---
+bin/
+obj/
+TestResults/
+*.user
+*.suo
+.vs/
+
+# --- Node / web ---
+node_modules/
+dist/
+coverage/
+*.log
+npm-debug.log*
+
+# --- Editors / OS ---
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# --- Smoke-test artefacts ---
+smoke-output/

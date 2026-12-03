@@ -1,0 +1,7 @@
+# Runtime dependencies for the nightly report job. Exact pins.
+sqlalchemy==2.1.9
+psycopg[binary]==3.3.9
+boto3==1.44.18
+google-cloud-storage==3.17.2
+azure-identity==1.27.1
+azure-storage-blob==12.31.1

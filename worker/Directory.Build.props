@@ -1,0 +1,8 @@
+<Project>
+  <PropertyGroup>
+    <!-- AWSSDK.Core 4.1.x depends on System.IO.Hashing 11.0.0 for its net8.0 target. That package
+         prints a "not tested on net8.0" warning although it ships netstandard2.0 assets that run
+         there, and AWS lists net8.0 as supported. Applies to the worker and its tests. -->
+    <SuppressTfmSupportBuildWarnings>true</SuppressTfmSupportBuildWarnings>
+  </PropertyGroup>
+</Project>
