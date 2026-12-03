@@ -36,14 +36,11 @@ Workload Identity.
 
 1. [Architecture](#1-architecture)
 2. [Prerequisites](#2-prerequisites)
-3. [Start the dependencies (Docker)](#3-start-the-dependencies-docker)
-4. [Run the components natively](#4-run-the-components-natively)
-5. [Verify it works](#5-verify-it-works)
-6. [Unit tests](#6-unit-tests)
-7. [Environment variable reference](#7-environment-variable-reference)
-8. [Notes for the DevOps engineer](#8-notes-for-the-devops-engineer)
-9. [Stop and clean up](#9-stop-and-clean-up)
-10. [Known limitations](#10-known-limitations)
+3. [Run it locally (step by step)](#3-run-it-locally-step-by-step)
+4. [Unit tests](#4-unit-tests)
+5. [Environment variable reference](#5-environment-variable-reference)
+6. [Notes for the DevOps engineer](#6-notes-for-the-devops-engineer)
+7. [Known limitations](#7-known-limitations)
 
 ---
 
@@ -132,213 +129,293 @@ Dependency versions are pinned exactly: `requirements*.txt` (`==`), `web/package
 
 ---
 
-## 3. Start the dependencies (Docker)
+## 3. Run it locally (step by step)
 
-Only the backing services run in containers; the application components run natively.
+Follow this section from top to bottom and the whole application runs on your machine: the
+backing services (PostgreSQL, Valkey, MinIO) in Docker, and the application components
+natively. No cloud account is needed (`CLOUD_PROVIDER=local`).
 
-> **Why `127.0.0.1` and not `localhost`?** The ports are published on IPv4 loopback only, and on
-> some Linux setups `localhost` resolves to IPv6 `::1` first. All examples and `.env.example`
-> files use `127.0.0.1` to avoid "connection refused".
+You need the tools from [Prerequisites](#2-prerequisites) and **four terminals**. Open **every
+terminal in the repository root**, the folder that contains this `README.md`. The commands
+work in bash and zsh.
+
+| Terminal | What runs there | Ports |
+|---|---|---|
+| 1 | Checks, one-time setup, Docker dependencies, migrations, and later the verification commands | 5432, 6379, 9000, 9001 |
+| 2 | api | 8000 |
+| 3 | worker | 8081 |
+| 4 | web | 5173 |
+
+> **Why `127.0.0.1` and not `localhost`?** The containers publish their ports on the IPv4
+> loopback only. On some Linux machines `localhost` resolves to the IPv6 address `::1` first,
+> which gives "connection refused" even though the service is running. Every command and
+> `.env.example` here uses `127.0.0.1` to avoid that.
+
+### 3.1 Check the prerequisites (terminal 1)
 
 ```bash
-# PostgreSQL 17
+python3 --version          # Python 3.12 or newer
+dotnet --list-sdks         # a line starting with 8.0.
+dotnet --list-runtimes     # must include Microsoft.AspNetCore.App 8.0.x
+node --version             # v22 or newer
+docker info --format '{{.ServerVersion}}'   # prints a version, so Docker is running
+```
+
+If one of them is missing, install it (see the installation hints in section 2) before you go on.
+
+### 3.2 One-time setup (terminal 1)
+
+Do this once after cloning. It creates the `.env` files from the examples and installs every
+component's dependencies (about 2–3 minutes).
+
+```bash
+# 1. Environment files. The local defaults in .env.example work as they are.
+for d in api worker migrations report-cron; do
+  [ -f "$d/.env" ] || cp "$d/.env.example" "$d/.env"
+done
+
+# 2. Python virtual environments for api, migrations and report-cron
+for d in api migrations report-cron; do
+  python3 -m venv "$d/.venv"
+  "$d/.venv/bin/pip" install -q -U pip
+done
+api/.venv/bin/pip install -q -r api/requirements-dev.txt
+migrations/.venv/bin/pip install -q -r migrations/requirements.txt
+report-cron/.venv/bin/pip install -q -r report-cron/requirements-dev.txt
+
+# 3. Web dependencies (exact versions from package-lock.json)
+(cd web && npm ci)
+
+# 4. Build the worker once, so its first start is quick
+dotnet build worker/src/LedgerLite.Worker
+```
+
+The last command should end with `Build succeeded.`
+
+### 3.3 Start PostgreSQL, Valkey and MinIO (terminal 1)
+
+```bash
+# PostgreSQL 17: the database
 docker run -d --name ledgerlite-postgres \
   -e POSTGRES_USER=ledgerlite -e POSTGRES_PASSWORD=ledgerlite -e POSTGRES_DB=ledgerlite \
   -p 127.0.0.1:5432:5432 -v ledgerlite-pgdata:/var/lib/postgresql/data \
   postgres:17.9
 
-# Valkey 8 (cache, and the job queue in local mode)
+# Valkey 8: the cache, and the job queue in local mode
 docker run -d --name ledgerlite-valkey \
   -p 127.0.0.1:6379:6379 -v ledgerlite-valkey:/data \
   valkey/valkey:8.1.12 valkey-server --appendonly yes
 
-# MinIO (S3-compatible object storage). API on :9000, web console on :9001
+# MinIO: S3-compatible object storage (API on :9000, web console on :9001)
 docker run -d --name ledgerlite-minio \
   -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
   -p 127.0.0.1:9000:9000 -p 127.0.0.1:9001:9001 -v ledgerlite-minio:/data \
   cgr.dev/chainguard/minio@sha256:0e37bf3b452dbea1f62d0782961a91304e051460f3b87cfd6bc65a5acdd66560 \
   server /data --console-address :9001
+```
 
-# Wait until they are ready
-until docker exec ledgerlite-postgres pg_isready -U ledgerlite -d ledgerlite >/dev/null 2>&1; do sleep 1; done
+Wait until all three are ready, then create the storage bucket:
+
+```bash
+until docker exec ledgerlite-postgres pg_isready -h 127.0.0.1 -U ledgerlite -d ledgerlite >/dev/null 2>&1; do sleep 1; done   # TCP check: passes only after first-run init
 until curl -sf http://127.0.0.1:9000/minio/health/ready >/dev/null; do sleep 1; done
-docker exec ledgerlite-valkey valkey-cli ping     # PONG
+docker exec ledgerlite-valkey valkey-cli ping          # expect: PONG
 
-# Create the bucket
 docker run --rm --network host \
   -e MC_HOST_local=http://minioadmin:minioadmin@127.0.0.1:9000 \
   cgr.dev/chainguard/minio-client@sha256:d2817986e3aae7ba8d7e2bbbd39f190a08efa787183dedac8b027aa4e614a453 \
-  mb --ignore-existing local/ledgerlite-receipts
+  mb --ignore-existing local/ledgerlite-receipts      # expect: Bucket created successfully
 ```
 
-MinIO console: http://127.0.0.1:9001 (user `minioadmin`, password `minioadmin`).
+`docker ps` should now list `ledgerlite-postgres`, `ledgerlite-valkey` and `ledgerlite-minio`.
 
-> **About the MinIO image.** MinIO no longer publishes the `minio/minio` and `minio/mc` images on
-> Docker Hub; they now return "repository does not exist". Chainguard's free MinIO images
-> (MinIO `RELEASE.2026-11-23T00-10-37Z` at the digest above) are used instead. The free tier
-> only offers `:latest`, so they are pinned by digest. The app only uses the generic S3 API, so
-> any S3-compatible store works (set `S3_ENDPOINT_URL`).
+> **About the MinIO image.** MinIO no longer publishes `minio/minio` and `minio/mc` on Docker
+> Hub. Chainguard's free MinIO images are used instead, pinned by digest because the free tier
+> only offers `:latest`. The app uses the plain S3 API, so any S3-compatible store works.
 
----
+### 3.4 Run the database migrations (terminal 1)
 
-## 4. Run the components natively
-
-Each component has a `.env.example`. Copy it to `.env` and load it into your shell with
-`set -a; source .env; set +a`. The code never reads `.env` files itself; in a cluster the same
-variables come from ConfigMaps and Secrets.
-
-Use one terminal per long-running component.
-
-### 4.1 Migrations (always first)
+Migrations always run **before** the api starts.
 
 ```bash
 cd migrations
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-cp .env.example .env && set -a && source .env && set +a
-.venv/bin/alembic upgrade head        # creates invoices, receipts, usage_reports
-.venv/bin/alembic current             # -> 0001 (head)
+set -a; source .env; set +a
+.venv/bin/alembic upgrade head      # creates invoices, receipts, usage_reports
+.venv/bin/alembic current           # expect: 0001 (head)
+cd ..
 ```
 
-`alembic upgrade head --sql` prints the SQL without touching the database.
-
-### 4.2 API (port 8000)
+### 3.5 Start the api (terminal 2)
 
 ```bash
 cd api
-python3 -m venv .venv
-.venv/bin/pip install -r requirements-dev.txt     # requirements.txt alone for production
-cp .env.example .env && set -a && source .env && set +a
-.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000 --timeout-graceful-shutdown 20
+set -a; source .env; set +a
+.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
-OpenAPI docs: http://127.0.0.1:8000/docs
+It is ready when the log shows `"msg": "api started"`. Leave it running.
 
-### 4.3 Worker (port 8081)
+### 3.6 Start the worker (terminal 3)
 
 ```bash
 cd worker
-cp .env.example .env && set -a && source .env && set +a
+set -a; source .env; set +a
 dotnet run --project src/LedgerLite.Worker
-# release build: dotnet publish src/LedgerLite.Worker -c Release -o out && dotnet out/LedgerLite.Worker.dll
 ```
 
-The startup log line `Worker starting: ... font=/usr/share/fonts/...` shows which font file was found.
+It is ready when the log shows `Worker starting: provider=local port=8081 font=...`. Leave it
+running.
 
-### 4.4 Web (port 5173)
+### 3.7 Start the web UI (terminal 4)
 
 ```bash
 cd web
-npm ci
-npm run dev           # http://127.0.0.1:5173, proxies /api to API_PROXY_TARGET (default http://127.0.0.1:8000)
-npm run build         # static files in web/dist
+npm run dev
 ```
 
-### 4.5 Report job (run once)
+It is ready when Vite prints `Local: http://localhost:5173/`. Leave it running. (Open it as
+`http://127.0.0.1:5173`; the dev server forwards `/api` to the api on port 8000.)
+
+### 3.8 Use the application
+
+Open **http://127.0.0.1:5173** in your browser.
+
+1. Fill in **New invoice** (for example customer `Acme Traders`, amount `1499.50`, currency
+   `INR`) and click **Create invoice**. The invoice appears in the list.
+2. Click the invoice number to open it.
+3. Under **Upload receipt**, choose any PNG, JPEG or PDF up to 10 MB and click **Upload**.
+4. The receipt's badge goes from `pending` to `done` within 1–2 seconds; the page refreshes by
+   itself. Click **Download PDF** to get the summary.
+
+Other places to look while it runs:
+
+| What | Where |
+|---|---|
+| api and worker logs (one JSON object per line) | terminals 2 and 3 |
+| Interactive API docs | http://127.0.0.1:8000/docs |
+| MinIO console (user `minioadmin`, password `minioadmin`) | http://127.0.0.1:9001, bucket `ledgerlite-receipts`, folders `receipts/` and `pdfs/` |
+| Prometheus metrics | http://127.0.0.1:8000/metrics and http://127.0.0.1:8081/metrics |
+
+### 3.9 Verify with curl (terminal 1)
+
+The same flow without the browser, run from the repository root:
 
 ```bash
-cd report-cron
-python3 -m venv .venv
-.venv/bin/pip install -r requirements-dev.txt
-cp .env.example .env && set -a && source .env && set +a
-.venv/bin/python report.py                         # yesterday (UTC)
-REPORT_DATE=$(date -u +%F) .venv/bin/python report.py  # today, handy right after testing
-```
+# Health, readiness and metrics
+curl -s http://127.0.0.1:8000/healthz; echo     # {"status":"ok"}
+curl -s http://127.0.0.1:8000/readyz; echo      # {"status":"ok","database":"up"}
+curl -s http://127.0.0.1:8081/healthz; echo     # {"status":"ok","heartbeat_age_seconds":...}
 
----
-
-## 5. Verify it works
-
-With the dependencies, api, worker and web running:
-
-**1. Health checks**
-
-```bash
-curl -i http://127.0.0.1:8000/healthz     # 200 {"status":"ok"}             (liveness)
-curl -i http://127.0.0.1:8000/readyz      # 200 {"status":"ok","database":"up"} (readiness)
-curl -s http://127.0.0.1:8000/metrics | grep ledgerlite_
-curl -i http://127.0.0.1:8081/healthz     # 200 {"status":"ok","heartbeat_age_seconds":...}
-curl -s http://127.0.0.1:8081/metrics | grep ledgerlite_worker
-```
-
-**2. Create an invoice**
-
-```bash
+# Create an invoice
 INVOICE_ID=$(curl -s -X POST http://127.0.0.1:8000/api/invoices \
   -H 'Content-Type: application/json' \
   -d '{"customer_name":"Acme Traders","amount":"1499.50","currency":"INR"}' \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
-echo "$INVOICE_ID"
-curl -s http://127.0.0.1:8000/api/invoices | python3 -m json.tool
-```
+echo "invoice: $INVOICE_ID"
 
-**3. Upload a receipt** (any PNG, JPEG or PDF up to 10 MB)
+# Make a small sample receipt image (sample-receipt.png)
+python3 -c '
+import struct, zlib
+w, h = 200, 120
+raw = b"".join(b"\x00" + b"".join(bytes((x % 256, (y * 2) % 256, 160)) for x in range(w)) for y in range(h))
+chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+open("sample-receipt.png", "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+'
 
-```bash
+# Upload it
 RECEIPT_ID=$(curl -s -X POST "http://127.0.0.1:8000/api/invoices/$INVOICE_ID/receipts" \
-  -F "file=@/path/to/receipt.png;type=image/png" \
+  -F "file=@sample-receipt.png;type=image/png" \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
-echo "$RECEIPT_ID"
+echo "receipt: $RECEIPT_ID"
+
+# Wait a moment, then check that the worker generated the PDF
+sleep 3
+curl -s "http://127.0.0.1:8000/api/receipts/$RECEIPT_ID" | python3 -m json.tool   # "pdf_status": "done"
+
+# Download the PDF and check that it really is a PDF
+curl -s -o receipt-summary.pdf "http://127.0.0.1:8000/api/receipts/$RECEIPT_ID/pdf"
+head -c 5 receipt-summary.pdf; echo      # %PDF-
+
+# Clean up the two local files
+rm -f sample-receipt.png receipt-summary.pdf
 ```
 
-**4. Confirm the worker generated the PDF**
+### 3.10 Run the automated checks (terminal 1)
 
 ```bash
-curl -s "http://127.0.0.1:8000/api/receipts/$RECEIPT_ID" | python3 -m json.tool
-# "pdf_status": "done", "pdf_url": "/api/receipts/<id>/pdf"  (usually within 1-2 seconds)
-
-curl -s -o summary.pdf "http://127.0.0.1:8000/api/receipts/$RECEIPT_ID/pdf"
-head -c 5 summary.pdf; echo          # %PDF-
-
-# The object is also in MinIO:
-docker run --rm --network host -e MC_HOST_local=http://minioadmin:minioadmin@127.0.0.1:9000 \
-  cgr.dev/chainguard/minio-client@sha256:d2817986e3aae7ba8d7e2bbbd39f190a08efa787183dedac8b027aa4e614a453 \
-  ls --recursive local/ledgerlite-receipts/pdfs/
+scripts/smoke-test.sh     # end-to-end check, about 5 seconds; ends with SMOKE TEST PASSED
+scripts/dlq-test.sh       # retry and dead-letter check, about 20 seconds; ends with DLQ TEST PASSED
 ```
 
-You can also do all of this in the browser at http://127.0.0.1:5173.
+`smoke-test.sh` checks api and worker health, readiness and metrics, the web app and its `/api`
+proxy. It creates an invoice, uploads a generated PNG, waits for the PDF, downloads it and checks
+it. `dlq-test.sh` queues a job whose receipt file does not exist, checks that the worker retries
+it and moves it to `ledgerlite-jobs:dlq` after 3 attempts, and checks that a malformed message
+goes there at once.
 
-**5. Scripted end-to-end smoke test**
-
-```bash
-scripts/smoke-test.sh
-```
-
-It checks api and worker health, readiness and metrics, the web app and its `/api` proxy. It then
-creates an invoice, uploads a generated PNG, waits for `done`, downloads the PDF and checks its
-`%PDF-` header, and cross-checks the list and the worker's `done` counter. It exits non-zero on
-the first failure.
-
-To run it against a deployed environment, override the URLs and set the ones you can't reach to
-empty to skip those checks:
+To run the smoke test against a deployed environment, override the URLs and set the ones you
+can't reach to empty:
 
 ```bash
 API_URL=https://app.example.com WEB_URL=https://app.example.com WORKER_URL= scripts/smoke-test.sh
 ```
 
-**6. Retry and dead-letter test (local mode)**
+### 3.11 Run the nightly report by hand (terminal 1)
 
 ```bash
-scripts/dlq-test.sh
+cd report-cron
+set -a; source .env; set +a
+REPORT_DATE=$(date -u +%F) .venv/bin/python report.py    # today's report; without REPORT_DATE it reports yesterday (UTC)
+cd ..
+docker exec ledgerlite-postgres psql -U ledgerlite -d ledgerlite -c 'select report_date, object_key from usage_reports'
 ```
 
-It queues a job whose receipt file does not exist. The script checks that the worker retries it,
-moves it to `ledgerlite-jobs:dlq` after 3 attempts, and marks the receipt `failed`. It then
-checks that a poison message is dead-lettered at once. It takes about 20 s.
+The report JSON is also in MinIO under `reports/usage/`.
 
-**7. Nightly report**
+### 3.12 Stop everything
 
-```bash
-cd report-cron && set -a && source .env && set +a
-REPORT_DATE=$(date -u +%F) .venv/bin/python report.py
-docker exec ledgerlite-postgres psql -U ledgerlite -d ledgerlite -c 'select report_date, summary from usage_reports'
-```
+1. Press **Ctrl+C** in terminals 2, 3 and 4. The api and worker shut down gracefully.
+2. In terminal 1, remove the containers:
+
+   ```bash
+   docker rm -f ledgerlite-postgres ledgerlite-valkey ledgerlite-minio
+   ```
+
+3. Optional: also delete the data. Skip this if you want your invoices to be there next time.
+
+   ```bash
+   docker volume rm ledgerlite-pgdata ledgerlite-valkey ledgerlite-minio
+   ```
+
+### 3.13 Starting again later
+
+Skip 3.1 and 3.2. Run 3.3 (start the containers and create the bucket), then 3.4 to 3.7. If you
+kept the volumes, your data is still there; running the bucket creation and the migrations again
+is harmless.
+
+### 3.14 If something fails
+
+| Symptom | Cause and fix |
+|---|---|
+| `Conflict. The container name "/ledgerlite-..." is already in use` | The container is left over from an earlier run. Remove it with the command in 3.12, step 2, then run 3.3 again |
+| `bind: address already in use` on 5432, 6379, 9000 or 9001 | Another service (for example a local PostgreSQL) uses the port. Stop it, or find it with `ss -ltnp 'sport = :5432'` |
+| `address already in use` on 8000, 8081 or 5173 | An earlier api, worker or web is still running. Stop it with Ctrl+C in its terminal, or find the PID with `ss -ltnp 'sport = :8000'` |
+| `connection refused` to 5432, 6379 or 9000 | A container is not running (`docker ps`), or a URL was changed to `localhost` (see the note at the top of this section) |
+| `relation "invoices" does not exist` | The migrations did not run. Do 3.4 |
+| `bad interpreter: ... .venv/bin/python3: no such file or directory` | The repository folder was moved or renamed after the virtual environments were created (they store absolute paths). Delete them with `rm -rf api/.venv migrations/.venv report-cron/.venv` and repeat step 2 of 3.2 |
+| `.venv/bin/...: No such file or directory` | The one-time setup (3.2) was skipped |
+| Worker: `No usable TTF font found` | Install a font package (`fonts-dejavu-core` on Debian/Ubuntu, `ttf-dejavu` on Arch) or set `PDF_FONT_DIR` in `worker/.env` |
+| Worker: `You must install or update .NET to run this application` / missing `Microsoft.AspNetCore.App` | Install the ASP.NET Core 8.0 runtime (see section 2) |
+| Upload returns `503` | Valkey is down; in local mode it is also the job queue. Check `docker ps` |
+| A receipt stays `pending` | The worker is not running. Check terminal 3 |
+| A receipt shows `failed` | See `last_error` in `GET /api/receipts/<id>` and the worker log in terminal 3 |
 
 ---
 
-## 6. Unit tests
+## 4. Unit tests
 
-None of the unit tests needs Postgres, Valkey, MinIO or a cloud account.
+None of the unit tests needs Postgres, Valkey, MinIO or a cloud account. Run them from the
+repository root after the one-time setup in [3.2](#32-one-time-setup-terminal-1).
 
 ```bash
 (cd api         && .venv/bin/python -m pytest)   # 20 tests: endpoints (SQLite + fakes), cache, validation, providers
@@ -351,7 +428,7 @@ The worker PDF tests need a TrueType font on the machine (see Prerequisites).
 
 ---
 
-## 7. Environment variable reference
+## 5. Environment variable reference
 
 ### api
 
@@ -435,7 +512,7 @@ Port and bind address are uvicorn arguments: `--host 0.0.0.0 --port 8000`.
 
 ---
 
-## 8. Notes for the DevOps engineer
+## 6. Notes for the DevOps engineer
 
 ### Ports and probes
 
@@ -572,18 +649,7 @@ example moving `receipts/` to a cheaper class after 90 days.
 
 ---
 
-## 9. Stop and clean up
-
-Stop api, worker and web with Ctrl+C (they shut down gracefully), then:
-
-```bash
-docker rm -f ledgerlite-postgres ledgerlite-valkey ledgerlite-minio
-docker volume rm ledgerlite-pgdata ledgerlite-valkey ledgerlite-minio    # deletes all local data
-```
-
----
-
-## 10. Known limitations
+## 7. Known limitations
 
 - **No authentication or tenancy yet.** All invoices are visible to every caller. Put the app
   behind an authenticating proxy, or keep it private, until auth is added.
