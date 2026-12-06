@@ -4,9 +4,9 @@ LedgerLite is a small expense and invoice SaaS. Users create invoices, upload re
 images or PDFs, and a background worker turns each receipt into a one-page PDF summary.
 A nightly job writes a usage report.
 
-This repository is the **application source only**. There are no Dockerfiles, compose files,
-Helm charts, Kubernetes manifests or CI/CD pipelines here; packaging and deployment are owned
-by the platform/DevOps team.
+This repository contains the **application source, a multi-stage Dockerfile per component and a
+`docker-compose.yml`** to run the whole stack in containers. There are no Helm charts, Kubernetes
+manifests or CI/CD pipelines here; deployment is owned by the platform/DevOps team.
 
 | Component | Tech | Path | What it does |
 |---|---|---|---|
@@ -37,10 +37,11 @@ Workload Identity.
 1. [Architecture](#1-architecture)
 2. [Prerequisites](#2-prerequisites)
 3. [Run it locally (step by step)](#3-run-it-locally-step-by-step)
-4. [Unit tests](#4-unit-tests)
-5. [Environment variable reference](#5-environment-variable-reference)
-6. [Notes for the DevOps engineer](#6-notes-for-the-devops-engineer)
-7. [Known limitations](#7-known-limitations)
+4. [Run it with Docker](#4-run-it-with-docker)
+5. [Unit tests](#5-unit-tests)
+6. [Environment variable reference](#6-environment-variable-reference)
+7. [Notes for the DevOps engineer](#7-notes-for-the-devops-engineer)
+8. [Known limitations](#8-known-limitations)
 
 ---
 
@@ -102,6 +103,8 @@ worker/         LedgerLite.Worker.sln, src/LedgerLite.Worker, tests/LedgerLite.W
 report-cron/    report.py, storage.py, tests/, requirements*.txt, .env.example
 web/            Vite + React app (src/), package.json + package-lock.json, .env.example
 scripts/        smoke-test.sh (end to end), dlq-test.sh (retry + dead-letter, local mode)
+*/Dockerfile    one multi-stage Dockerfile (+ .dockerignore) per component; web/docker/ holds the nginx template
+docker-compose.yml   the whole stack in containers (see section 4)
 ```
 
 ---
@@ -412,7 +415,135 @@ is harmless.
 
 ---
 
-## 4. Unit tests
+## 4. Run it with Docker
+
+Every component has a multi-stage `Dockerfile`, and `docker-compose.yml` starts the whole stack
+(PostgreSQL, Valkey, MinIO, migrations, api, worker, web) with `CLOUD_PROVIDER=local`. No cloud
+account is needed, and you do **not** need Python, .NET or Node installed, only Docker.
+
+### 4.1 The images
+
+| Image | Build context | Base (build, then runtime) | Size | Runs as | Port |
+|---|---|---|---|---|---|
+| `ledgerlite/api` | `api/` | `python:3.14.10-alpine3.24` | ~195 MB | UID 10001 | 8000 |
+| `ledgerlite/worker` | `worker/` | `dotnet/sdk:8.0.428-alpine3.24`, then `dotnet/aspnet:8.0.34-alpine3.24` + `font-dejavu` | ~143 MB | UID 1654 | 8081 |
+| `ledgerlite/web` | `web/` | `node:26.14.0-alpine3.25`, then `nginx-unprivileged:1.31.7-alpine3.24-slim` | ~19 MB | UID 101 | 8080 |
+| `ledgerlite/migrations` | `migrations/` | `python:3.14.10-alpine3.24` | ~81 MB | UID 10001 | none (Job) |
+| `ledgerlite/report-cron` | `report-cron/` | `python:3.14.10-alpine3.24` | ~134 MB | UID 10001 | none (CronJob) |
+
+- **Multi-stage:** compilers, SDKs, the pip cache and `node_modules` stay in the build stage; the final
+  images contain only the runtime and the built output. Tests are not copied in.
+- **Versions** are exact tags, the latest at the time of writing. Kept on purpose: **.NET 8**
+  (the worker targets `net8.0`, see `worker/global.json`). Python packages come from
+  the exact pins in `requirements.txt`.
+- **No secrets are baked in.** Everything is configured by environment variables at run time
+  (section 6). All containers run as a non-root user.
+- **Health checks** are built in (`HEALTHCHECK`): api `/healthz`, worker `/healthz`, web `/`.
+- **web** is nginx serving the static build, and it proxies `/api` to `API_UPSTREAM`
+  (default `http://api:8000`) with a body limit of 11 MB, mirroring the ingress setup. Behind an
+  ingress or Gateway that already routes `/api` you can ignore the proxy. With a read-only root
+  filesystem, mount a writable volume (for example an `emptyDir`) at `/etc/nginx/conf.d`, because the
+  config is rendered from a template at start-up.
+- **worker** needs the ASP.NET Core runtime image and a TTF font, both included.
+
+### 4.2 Start the whole stack
+
+From the repository root:
+
+```bash
+docker compose up -d --build
+docker compose ps -a
+```
+
+The first build takes a few minutes. When it is done you should see `postgres`, `valkey`, `api`,
+`worker` and `web` as `Up ... (healthy)`, and `migrate` and `minio-init` as `Exited (0)`; that is
+correct, they are one-shot steps (the bucket is created and the migrations run **before** the api and
+worker start, because they are declared as dependencies).
+
+| What | Where |
+|---|---|
+| Web UI | http://127.0.0.1:8080 |
+| API (and docs) | http://127.0.0.1:8000, http://127.0.0.1:8000/docs |
+| Worker health / metrics | http://127.0.0.1:8081/healthz, http://127.0.0.1:8081/metrics |
+| MinIO console | http://127.0.0.1:9001 (user `minioadmin`, password `minioadmin`) |
+| PostgreSQL / Valkey | `127.0.0.1:5432`, `127.0.0.1:6379` |
+
+All ports are bound to `127.0.0.1` only. Use the application exactly as in
+[3.8](#38-use-the-application), but at **http://127.0.0.1:8080**.
+
+### 4.3 Verify
+
+```bash
+WEB_URL=http://127.0.0.1:8080 scripts/smoke-test.sh   # ends with SMOKE TEST PASSED
+scripts/dlq-test.sh                                    # ends with DLQ TEST PASSED
+```
+
+`dlq-test.sh` intentionally makes the worker log warnings and errors (retries and dead-lettering).
+It finds the containers by their fixed names, `ledgerlite-postgres` and `ledgerlite-valkey`.
+
+Other useful commands:
+
+```bash
+docker compose logs -f api worker                # follow JSON logs
+docker compose logs migrate                      # migration output (alembic: 0001)
+docker compose exec postgres psql -U ledgerlite -d ledgerlite -c 'select count(*) from invoices'
+```
+
+### 4.4 Nightly report
+
+`report-cron` is not started by `up`; run it on demand:
+
+```bash
+docker compose --profile tools run --rm report-cron                    # yesterday (UTC)
+docker compose --profile tools run --rm -e REPORT_DATE=2026-12-01 report-cron
+```
+
+The JSON is written to MinIO under `reports/usage/` and a row is upserted in `usage_reports`.
+Note that `docker compose up --build` does not rebuild profile services; after changing
+`report-cron/`, run `docker compose --profile tools build report-cron`.
+
+### 4.5 Rebuild, stop and clean up
+
+```bash
+docker compose up -d --build api       # rebuild and restart one service after a code change
+docker compose down                    # stop and remove the containers (data is kept)
+docker compose down -v                 # also delete the data volumes (database, queue, files)
+```
+
+### 4.6 Build and run a single image
+
+```bash
+docker build -t ledgerlite/api:local api
+docker run --rm -p 8000:8000 -e DATABASE_URL=postgresql+psycopg://user:pass@host:5432/db \
+  -e CLOUD_PROVIDER=gcp -e GCP_PROJECT_ID=my-project -e PUBSUB_TOPIC=ledgerlite-jobs \
+  ledgerlite/api:local
+
+# Migrations: a run-to-completion container, before a new api/worker version starts
+docker run --rm -e DATABASE_URL=postgresql://user:pass@host:5432/db ledgerlite/migrations:local
+
+# web with a different api location
+docker run --rm -p 8080:8080 -e API_UPSTREAM=http://my-api.internal:8000 ledgerlite/web:local
+```
+
+The web image is built once and works everywhere, because the browser calls `/api` on its own origin.
+To call an API on another origin instead, build with `--build-arg VITE_API_BASE_URL=https://api.example.com`
+and set `CORS_ORIGINS` on the api.
+
+### 4.7 If something fails
+
+| Symptom | Cause and fix |
+|---|---|
+| `port is already allocated` / `address already in use` | The local run from section 3 (or another service) holds the port. Stop it (`docker rm -f ledgerlite-postgres ledgerlite-valkey ledgerlite-minio`, Ctrl+C the api/worker/web) before `docker compose up` |
+| `container name "/ledgerlite-postgres" is already in use` | A container from section 3.3 is still there. Remove it with the command above |
+| `api` or `worker` stays in `Created`/`Waiting` | A dependency is not ready. Run `docker compose ps -a` and `docker compose logs migrate minio-init` |
+| `migrate` exited with a non-zero code | Read `docker compose logs migrate`; usually the database is not reachable or `DATABASE_URL` is wrong |
+| Upload through the web UI returns `413` | A proxy in front of web is limiting the body size; allow at least 11 MB |
+| Worker: `No usable TTF font found` | Only when you replace the base image; the provided image includes `font-dejavu` |
+| Changes to a component are not picked up | Rebuild it: `docker compose up -d --build <service>` |
+
+---
+
+## 5. Unit tests
 
 None of the unit tests needs Postgres, Valkey, MinIO or a cloud account. Run them from the
 repository root after the one-time setup in [3.2](#32-one-time-setup-terminal-1).
@@ -428,7 +559,7 @@ The worker PDF tests need a TrueType font on the machine (see Prerequisites).
 
 ---
 
-## 5. Environment variable reference
+## 6. Environment variable reference
 
 ### api
 
@@ -512,7 +643,7 @@ Port and bind address are uvicorn arguments: `--host 0.0.0.0 --port 8000`.
 
 ---
 
-## 6. Notes for the DevOps engineer
+## 7. Notes for the DevOps engineer
 
 ### Ports and probes
 
@@ -634,6 +765,8 @@ example moving `receipts/` to a cheaper class after 90 days.
 
 ### Building images: things the code needs
 
+The Dockerfiles in this repository already follow these points ([section 4](#4-run-it-with-docker)).
+
 - **worker** needs the ASP.NET Core runtime, so use the `mcr.microsoft.com/dotnet/aspnet:8.0`
   base, not `runtime:8.0`. It also needs a TrueType font in the image (`fonts-dejavu-core` on
   Debian/Ubuntu, `font-dejavu` on Alpine) or `PDF_FONT_DIR` pointing to one. Without a font the
@@ -649,7 +782,7 @@ example moving `receipts/` to a cheaper class after 90 days.
 
 ---
 
-## 7. Known limitations
+## 8. Known limitations
 
 - **No authentication or tenancy yet.** All invoices are visible to every caller. Put the app
   behind an authenticating proxy, or keep it private, until auth is added.

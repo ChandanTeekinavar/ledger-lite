@@ -1,0 +1,9 @@
+**/bin/
+**/obj/
+tests/
+*.sln
+.env
+.env.*
+!.env.example
+Dockerfile
+.dockerignore

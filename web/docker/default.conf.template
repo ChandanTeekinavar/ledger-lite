@@ -1,0 +1,38 @@
+# Rendered at container start by the nginx image (envsubst). Only ${API_UPSTREAM} and
+# ${NGINX_LOCAL_RESOLVERS} are substituted; nginx's own $variables are left alone.
+server {
+    listen 8080;
+    server_name _;
+
+    root /usr/share/nginx/html;
+    index index.html;
+
+    # Receipt uploads: the api accepts 10 MB, so allow a little more at the proxy.
+    client_max_body_size 11m;
+
+    # Resolve the api name at request time, so nginx starts even if the api is not up yet.
+    resolver ${NGINX_LOCAL_RESOLVERS} valid=10s ipv6=off;
+
+    location /api/ {
+        set $api_upstream ${API_UPSTREAM};
+        proxy_pass $api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 60s;
+    }
+
+    # Vite emits content-hashed files under /assets: cache them for a year.
+    location /assets/ {
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+        try_files $uri =404;
+    }
+
+    location / {
+        add_header Cache-Control "no-cache";
+        try_files $uri $uri/ /index.html;
+    }
+}
