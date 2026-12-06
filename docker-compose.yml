@@ -1,0 +1,140 @@
+# LedgerLite: the whole stack in containers, with no cloud account (CLOUD_PROVIDER=local).
+#
+#   docker compose up -d --build        # build images, start everything
+#   docker compose --profile tools run --rm report-cron   # run the nightly report once
+#   docker compose down                 # stop (add -v to also delete the data)
+#
+# Published ports are bound to 127.0.0.1 only. The credentials below are local-development
+# defaults (the same ones the README uses for local runs); never reuse them anywhere real.
+name: ledgerlite
+
+x-app-env: &app-env
+  CLOUD_PROVIDER: local
+  DATABASE_URL: postgresql+psycopg://ledgerlite:ledgerlite@postgres:5432/ledgerlite
+  STORAGE_BUCKET: ledgerlite-receipts
+  QUEUE_NAME: ledgerlite-jobs
+  S3_ENDPOINT_URL: http://minio:9000
+  AWS_REGION: us-east-1
+  AWS_ACCESS_KEY_ID: minioadmin        # local MinIO only
+  AWS_SECRET_ACCESS_KEY: minioadmin    # local MinIO only
+
+services:
+  postgres:
+    image: postgres:17.12-alpine3.24
+    container_name: ledgerlite-postgres   # fixed name: scripts/dlq-test.sh uses docker exec
+    environment:
+      POSTGRES_USER: ledgerlite
+      POSTGRES_PASSWORD: ledgerlite
+      POSTGRES_DB: ledgerlite
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      # TCP check: passes only after the first-run init has finished.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ledgerlite -d ledgerlite"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  valkey:
+    image: valkey/valkey:9.2.1-alpine3.24
+    container_name: ledgerlite-valkey     # fixed name: scripts/dlq-test.sh uses docker exec
+    command: ["valkey-server", "--appendonly", "yes"]
+    ports: ["127.0.0.1:6379:6379"]
+    volumes: [valkey:/data]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  minio:
+    # MinIO no longer publishes minio/minio on Docker Hub; Chainguard's free image is pinned
+    # by digest because the free tier only offers :latest.
+    image: cgr.dev/chainguard/minio@sha256:0e37bf3b452dbea1f62d0782961a91304e051460f3b87cfd6bc65a5acdd66560
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    volumes: [minio:/data]
+    restart: unless-stopped
+
+  minio-init:
+    # Creates the bucket; retried until MinIO is ready, then exits.
+    image: cgr.dev/chainguard/minio-client@sha256:d2817986e3aae7ba8d7e2bbbd39f190a08efa787183dedac8b027aa4e614a453
+    environment:
+      MC_HOST_local: http://minioadmin:minioadmin@minio:9000
+    command: ["mb", "--ignore-existing", "local/ledgerlite-receipts"]
+    depends_on: [minio]
+    restart: on-failure
+
+  migrate:
+    build: ./migrations
+    image: ledgerlite/migrations:local
+    environment:
+      DATABASE_URL: postgresql+psycopg://ledgerlite:ledgerlite@postgres:5432/ledgerlite
+    depends_on:
+      postgres: {condition: service_healthy}
+    restart: "no"
+
+  api:
+    build: ./api
+    image: ledgerlite/api:local
+    environment:
+      <<: *app-env
+      APP_ENV: docker
+      REDIS_URL: redis://valkey:6379/0
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      valkey: {condition: service_healthy}
+      minio-init: {condition: service_completed_successfully}
+    stop_grace_period: 45s
+    restart: unless-stopped
+
+  worker:
+    build: ./worker
+    image: ledgerlite/worker:local
+    environment:
+      <<: *app-env
+      REDIS_URL: redis://valkey:6379/0
+      WORKER_PORT: "8081"
+      WORKER_ID: worker-1
+    ports: ["127.0.0.1:8081:8081"]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      valkey: {condition: service_healthy}
+      minio-init: {condition: service_completed_successfully}
+    stop_grace_period: 45s
+    restart: unless-stopped
+
+  web:
+    build: ./web
+    image: ledgerlite/web:local
+    environment:
+      API_UPSTREAM: http://api:8000
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on: [api]
+    restart: unless-stopped
+
+  report-cron:
+    # Not started by `up`; run on demand with: docker compose --profile tools run --rm report-cron
+    build: ./report-cron
+    image: ledgerlite/report-cron:local
+    profiles: [tools]
+    environment:
+      <<: *app-env
+      # REPORT_DATE: "2026-12-01"   # default: yesterday (UTC)
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      minio-init: {condition: service_completed_successfully}
+    restart: "no"
+
+volumes:
+  pgdata:
+  valkey:
+  minio:
