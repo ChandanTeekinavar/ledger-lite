@@ -5,8 +5,9 @@ images or PDFs, and a background worker turns each receipt into a one-page PDF s
 A nightly job writes a usage report.
 
 This repository contains the **application source, a multi-stage Dockerfile per component and a
-`docker-compose.yml`** to run the whole stack in containers. There are no Helm charts, Kubernetes
-manifests or CI/CD pipelines here; deployment is owned by the platform/DevOps team.
+`docker-compose.yml`** to run the whole stack in containers, plus **Kubernetes manifests for a local
+k3s cluster** in [`ledger-lite-releases/kubernetes-manifests/`](ledger-lite-releases/kubernetes-manifests).
+There are no Helm charts or CI/CD pipelines yet.
 
 | Component | Tech | Path | What it does |
 |---|---|---|---|
@@ -105,6 +106,7 @@ web/            Vite + React app (src/), package.json + package-lock.json, .env.
 scripts/        smoke-test.sh (end to end), dlq-test.sh (retry + dead-letter, local mode)
 */Dockerfile    one multi-stage Dockerfile (+ .dockerignore) per component; web/docker/ holds the nginx template
 docker-compose.yml   the whole stack in containers (see section 4)
+ledger-lite-releases/kubernetes-manifests/   Kustomize manifests for local k3s (see its README)
 ```
 
 ---
