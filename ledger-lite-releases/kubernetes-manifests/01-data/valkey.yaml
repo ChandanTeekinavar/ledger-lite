@@ -1,0 +1,89 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: valkey
+  labels: {app.kubernetes.io/name: valkey}
+spec:
+  clusterIP: None
+  selector: {app.kubernetes.io/name: valkey}
+  ports:
+    - {name: valkey, port: 6379, targetPort: valkey}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: valkey
+  labels: {app.kubernetes.io/name: valkey, app.kubernetes.io/component: cache}
+spec:
+  serviceName: valkey
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: valkey}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: valkey, app.kubernetes.io/component: cache}
+    spec:
+      serviceAccountName: valkey
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: valkey
+          image: valkey/valkey:9.2.1-alpine3.24
+          imagePullPolicy: IfNotPresent
+          # noeviction: this instance is also the job queue, so keys must never be evicted.
+          args:
+            - valkey-server
+            - --appendonly
+            - "yes"
+            - --dir
+            - /data
+            - --maxmemory
+            - 160mb
+            - --maxmemory-policy
+            - noeviction
+            - --requirepass
+            - $(VALKEY_PASSWORD)
+          ports:
+            - {name: valkey, containerPort: 6379}
+          env:
+            - name: VALKEY_PASSWORD
+              valueFrom: {secretKeyRef: {name: valkey-credentials, key: VALKEY_PASSWORD}}
+            - name: REDISCLI_AUTH
+              valueFrom: {secretKeyRef: {name: valkey-credentials, key: VALKEY_PASSWORD}}
+          startupProbe:
+            exec: {command: [sh, -c, "valkey-cli ping | grep -q PONG"]}
+            periodSeconds: 3
+            failureThreshold: 40
+          readinessProbe:
+            exec: {command: [sh, -c, "valkey-cli ping | grep -q PONG"]}
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            tcpSocket: {port: valkey}
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: local-path
+        resources:
+          requests: {storage: 1Gi}

@@ -41,3 +41,6 @@ Thumbs.db
 
 # --- Smoke-test artefacts ---
 smoke-output/
+
+# --- Kubernetes secrets (only the *.env.example files are committed) ---
+ledger-lite-releases/kubernetes-manifests/00-base/secrets/*.env

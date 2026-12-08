@@ -1,0 +1,23 @@
+# Uses the cluster's shared Envoy Gateway (HTTP :80). The browser calls /api on the same
+# origin, so one hostname serves both. /healthz, /readyz and /metrics are not exposed.
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: ledgerlite
+spec:
+  parentRefs:
+    - name: envoy-gateway
+      namespace: envoy-gateway-system
+      sectionName: http
+  hostnames:
+    - ledgerlite.test
+  rules:
+    - matches:
+        - path: {type: PathPrefix, value: /api}
+      backendRefs:
+        - {name: api, port: 8000}
+      timeouts: {request: 60s}
+    - matches:
+        - path: {type: PathPrefix, value: /}
+      backendRefs:
+        - {name: web, port: 8080}

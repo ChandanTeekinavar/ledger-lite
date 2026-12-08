@@ -1,0 +1,38 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ledgerlite
+resources:
+  - namespace.yaml
+  - serviceaccounts.yaml
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: ledgerlite
+configMapGenerator:
+  - name: app-config
+    literals:
+      - APP_ENV=local-k3s
+      - LOG_LEVEL=INFO
+      - CLOUD_PROVIDER=local
+      - STORAGE_BUCKET=ledgerlite-receipts
+      - QUEUE_NAME=ledgerlite-jobs
+      - S3_ENDPOINT_URL=http://minio:9000
+      - AWS_REGION=us-east-1
+# The *.env files hold real passwords and are gitignored. Create them with ./generate-secrets.sh.
+secretGenerator:
+  - name: postgres-credentials
+    envs: [secrets/postgres.env]
+  - name: db-owner
+    envs: [secrets/db-owner.env]
+  - name: db-app
+    envs: [secrets/db-app.env]
+  - name: valkey-credentials
+    envs: [secrets/valkey.env]
+  - name: redis-app
+    envs: [secrets/redis-app.env]
+  - name: minio-root
+    envs: [secrets/minio-root.env]
+  - name: minio-app
+    envs: [secrets/minio-app.env]
+generatorOptions:
+  # Stable names: the other layers are applied separately and reference these by name.
+  disableNameSuffixHash: true

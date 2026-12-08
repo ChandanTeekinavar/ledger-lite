@@ -1,0 +1,28 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: ledgerlite
+  labels: {release: prometheus}
+spec:
+  groups:
+    - name: ledgerlite
+      rules:
+        - alert: LedgerLiteJobDeadLettered
+          expr: increase(ledgerlite_worker_jobs_total{namespace="ledgerlite",result="dead_letter"}[15m]) > 0
+          labels: {severity: warning}
+          annotations:
+            summary: A receipt job was moved to the dead-letter queue.
+        - alert: LedgerLiteApiHighErrorRatio
+          expr: |
+            sum(rate(ledgerlite_http_requests_total{namespace="ledgerlite",status=~"5.."}[5m]))
+              / sum(rate(ledgerlite_http_requests_total{namespace="ledgerlite"}[5m])) > 0.05
+          for: 10m
+          labels: {severity: critical}
+          annotations:
+            summary: More than 5% of api requests are failing with 5xx.
+        - alert: LedgerLiteTargetDown
+          expr: up{namespace="ledgerlite",job=~"api|worker"} == 0
+          for: 5m
+          labels: {severity: critical}
+          annotations:
+            summary: "{{ $labels.job }} pod {{ $labels.pod }} cannot be scraped."
