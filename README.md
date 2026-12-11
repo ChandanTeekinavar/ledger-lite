@@ -39,10 +39,11 @@ Workload Identity.
 2. [Prerequisites](#2-prerequisites)
 3. [Run it locally (step by step)](#3-run-it-locally-step-by-step)
 4. [Run it with Docker](#4-run-it-with-docker)
-5. [Unit tests](#5-unit-tests)
-6. [Environment variable reference](#6-environment-variable-reference)
-7. [Notes for the DevOps engineer](#7-notes-for-the-devops-engineer)
-8. [Known limitations](#8-known-limitations)
+5. [Run it on Kubernetes (local k3s)](#5-run-it-on-kubernetes-local-k3s)
+6. [Unit tests](#6-unit-tests)
+7. [Environment variable reference](#7-environment-variable-reference)
+8. [Notes for the DevOps engineer](#8-notes-for-the-devops-engineer)
+9. [Known limitations](#9-known-limitations)
 
 ---
 
@@ -439,7 +440,7 @@ account is needed, and you do **not** need Python, .NET or Node installed, only 
   (the worker targets `net8.0`, see `worker/global.json`). Python packages come from
   the exact pins in `requirements.txt`.
 - **No secrets are baked in.** Everything is configured by environment variables at run time
-  (section 6). All containers run as a non-root user.
+  (section 7). All containers run as a non-root user.
 - **Health checks** are built in (`HEALTHCHECK`): api `/healthz`, worker `/healthz`, web `/`.
 - **web** is nginx serving the static build, and it proxies `/api` to `API_UPSTREAM`
   (default `http://api:8000`) with a body limit of 11 MB, mirroring the ingress setup. Behind an
@@ -545,7 +546,89 @@ and set `CORS_ORIGINS` on the api.
 
 ---
 
-## 5. Unit tests
+## 5. Run it on Kubernetes (local k3s)
+
+The manifests in [`ledger-lite-releases/kubernetes-manifests/`](ledger-lite-releases/kubernetes-manifests)
+run the whole stack (PostgreSQL, Valkey, MinIO, migrations, api, worker, web, report-cron) on a
+**single-node k3s cluster** with `CLOUD_PROVIDER=local`. Design notes, updates and troubleshooting
+are in [their README](ledger-lite-releases/kubernetes-manifests/README.md).
+
+### 5.1 Prerequisites
+
+- k3s with the `local-path` StorageClass and metrics-server
+- Envoy Gateway, with a Gateway named `envoy-gateway` in `envoy-gateway-system` (HTTP, port 80)
+- Prometheus Operator CRDs (only for the monitoring layer)
+- `kubectl`, Docker, `openssl` and `sudo`
+
+Every command names the cluster explicitly, so the current context is never used.
+
+### 5.2 Build the images and load them into k3s
+
+No registry is needed. Run from the repository root:
+
+```bash
+TAG=f4acfa7    # must match "newTag" in 02-jobs/ and 03-apps/kustomization.yaml
+for c in api worker web migrations report-cron; do
+  docker build -t ledgerlite/$c:$TAG $c
+  docker save ledgerlite/$c:$TAG | sudo k3s ctr -n k8s.io images import -
+done
+```
+
+### 5.3 Create the secrets and deploy
+
+```bash
+cd ledger-lite-releases/kubernetes-manifests
+./generate-secrets.sh        # random passwords in 00-base/secrets/*.env (gitignored: back them up)
+
+KC=/etc/rancher/k3s/k3s.yaml
+kubectl apply -k 00-base    --kubeconfig "$KC" --context default   # namespace, config, secrets
+kubectl apply -k 04-network --kubeconfig "$KC" --context default   # NetworkPolicies, HTTPRoute
+kubectl apply -k 01-data    --kubeconfig "$KC" --context default   # PostgreSQL, Valkey, MinIO
+for s in postgres valkey minio; do
+  kubectl rollout status statefulset/$s -n ledgerlite --timeout=240s --kubeconfig "$KC" --context default
+done
+
+kubectl apply -k 02-jobs --kubeconfig "$KC" --context default      # bucket setup and migrations
+kubectl wait --for=condition=complete job/minio-init job/migrations -n ledgerlite --timeout=300s \
+  --kubeconfig "$KC" --context default
+
+kubectl apply -k 03-apps          --kubeconfig "$KC" --context default   # api, worker, web, report-cron
+kubectl apply -k 05-observability --kubeconfig "$KC" --context default   # ServiceMonitors, alerts
+kubectl get pods -n ledgerlite --kubeconfig "$KC" --context default
+```
+
+Long-running pods should be `Running` and ready, and the two Jobs `Completed`.
+
+### 5.4 Open the application
+
+Add the Gateway's address to `/etc/hosts` (find it with `kubectl get gateway -A`), for example:
+
+```
+10.30.1.1  ledgerlite.test
+```
+
+Then open **http://ledgerlite.test**. It is plain HTTP with no authentication, so keep it local.
+
+To check the API without editing `/etc/hosts`:
+
+```bash
+curl -s --resolve ledgerlite.test:80:10.30.1.1 http://ledgerlite.test/api/invoices
+```
+
+The full smoke test is described in the
+[manifests README](ledger-lite-releases/kubernetes-manifests/README.md#verify).
+
+### 5.5 Remove
+
+```bash
+KC=/etc/rancher/k3s/k3s.yaml
+kubectl delete -k ledger-lite-releases/kubernetes-manifests/05-observability --kubeconfig "$KC" --context default
+kubectl delete namespace ledgerlite --kubeconfig "$KC" --context default   # also deletes ALL data
+```
+
+---
+
+## 6. Unit tests
 
 None of the unit tests needs Postgres, Valkey, MinIO or a cloud account. Run them from the
 repository root after the one-time setup in [3.2](#32-one-time-setup-terminal-1).
@@ -561,7 +644,7 @@ The worker PDF tests need a TrueType font on the machine (see Prerequisites).
 
 ---
 
-## 6. Environment variable reference
+## 7. Environment variable reference
 
 ### api
 
@@ -645,7 +728,7 @@ Port and bind address are uvicorn arguments: `--host 0.0.0.0 --port 8000`.
 
 ---
 
-## 7. Notes for the DevOps engineer
+## 8. Notes for the DevOps engineer
 
 ### Ports and probes
 
@@ -784,7 +867,7 @@ The Dockerfiles in this repository already follow these points ([section 4](#4-r
 
 ---
 
-## 8. Known limitations
+## 9. Known limitations
 
 - **No authentication or tenancy yet.** All invoices are visible to every caller. Put the app
   behind an authenticating proxy, or keep it private, until auth is added.
