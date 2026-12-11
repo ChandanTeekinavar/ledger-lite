@@ -1,0 +1,21 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: ledgerlite
+resources:
+  - api.yaml
+  - worker.yaml
+  - web.yaml
+  - report-cron.yaml
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: ledgerlite
+images:
+  # Imported into k3s containerd; tag = git commit the images were built from.
+  - name: ledgerlite/api
+    newTag: f4acfa7
+  - name: ledgerlite/worker
+    newTag: f4acfa7
+  - name: ledgerlite/web
+    newTag: f4acfa7
+  - name: ledgerlite/report-cron
+    newTag: f4acfa7
