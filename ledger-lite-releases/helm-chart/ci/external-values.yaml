@@ -1,0 +1,6 @@
+postgresql: {enabled: false}
+externalDatabase: {host: db.example.com, username: app, password: "p@ss w:rd/1", sslmode: require}
+valkey: {enabled: false}
+externalRedis: {host: redis.example.com, password: "p@ss/2", tls: true}
+minio: {enabled: false}
+externalObjectStorage: {endpoint: "https://s3.ap-south-1.amazonaws.com", region: ap-south-1, accessKey: AKIAEXAMPLE, secretKey: example}

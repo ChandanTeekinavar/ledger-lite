@@ -1,0 +1,33 @@
+{{- if .Values.tests.enabled }}
+{{- $ctx := dict "root" . "component" "test" }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ include "ledger-lite.componentName" $ctx }}
+  labels:
+    {{- include "ledger-lite.labels" $ctx | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  restartPolicy: Never
+  {{- include "ledger-lite.podDefaults" . | nindent 2 }}
+  securityContext:
+    {{- include "ledger-lite.podSecurityContext" (dict "uid" 10001 "gid" 10001) | nindent 4 }}
+  containers:
+    - name: smoke-test
+      image: {{ include "ledger-lite.image" (dict "root" . "image" .Values.api.image) | quote }}
+      command:
+        - python
+        - -c
+        - |
+          {{- .Files.Get "files/smoke_test.py" | nindent 10 }}
+      env:
+        - name: BASE_URL
+          value: "http://{{ include "ledger-lite.componentName" (dict "root" . "component" "web") }}:8080"
+      resources:
+        requests: {cpu: 20m, memory: 48Mi}
+        limits: {memory: 128Mi}
+      securityContext:
+        {{- include "ledger-lite.containerSecurityContext" . | nindent 8 }}
+{{- end }}

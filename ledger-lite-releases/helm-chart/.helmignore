@@ -1,0 +1,8 @@
+.git/
+.DS_Store
+*.swp
+*.bak
+*.tgz
+ci/
+PUBLISHING.md
+artifacthub-repo.yml

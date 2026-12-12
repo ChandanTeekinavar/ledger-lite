@@ -1,0 +1,11 @@
+# Single-node k3s with a shared Envoy Gateway and kube-prometheus-stack.
+httpRoute:
+  enabled: true
+  parentRefs:
+    - {name: envoy-gateway, namespace: envoy-gateway-system, sectionName: http}
+  hostnames: [ledgerlite.test]
+config:
+  appEnv: local-k3s
+metrics:
+  serviceMonitor: {enabled: true, labels: {release: prometheus}}
+  prometheusRule: {enabled: true, labels: {release: prometheus}}

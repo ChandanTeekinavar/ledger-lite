@@ -3,14 +3,16 @@
 # .NET 8 is kept on purpose: the project targets net8.0 (see global.json and the csproj).
 
 # ---- build: restore and publish the worker only (not the test project) ----
-FROM mcr.microsoft.com/dotnet/sdk:8.0.428-alpine3.24 AS build
+# Compiles on the build machine's own architecture and cross-targets $TARGETARCH (no emulation).
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:8.0.428-alpine3.24 AS build
+ARG TARGETARCH
 WORKDIR /src
 COPY global.json Directory.Build.props ./
 COPY src/LedgerLite.Worker/LedgerLite.Worker.csproj src/LedgerLite.Worker/
-RUN dotnet restore src/LedgerLite.Worker/LedgerLite.Worker.csproj
+RUN dotnet restore src/LedgerLite.Worker/LedgerLite.Worker.csproj -a $TARGETARCH
 COPY src/LedgerLite.Worker src/LedgerLite.Worker
 RUN dotnet publish src/LedgerLite.Worker/LedgerLite.Worker.csproj \
-    -c Release -o /out --no-restore --no-self-contained -p:UseAppHost=false -p:DebugType=None -p:DebugSymbols=false
+    -c Release -a $TARGETARCH -o /out --no-restore --no-self-contained -p:UseAppHost=false -p:DebugType=None -p:DebugSymbols=false
 
 # ---- runtime: ASP.NET Core runtime (the worker serves /healthz and /metrics) + a TTF font ----
 FROM mcr.microsoft.com/dotnet/aspnet:8.0.34-alpine3.24

@@ -4,7 +4,8 @@
 # nginx proxies /api to $API_UPSTREAM; in Kubernetes an ingress/Gateway can do that instead.
 
 # ---- build: install exact versions from package-lock.json and build ----
-FROM node:26.14.0-alpine3.25 AS build
+# The output is static files, so build on the native architecture (no emulation).
+FROM --platform=$BUILDPLATFORM node:26.14.0-alpine3.25 AS build
 WORKDIR /src
 COPY package.json package-lock.json .npmrc ./
 RUN npm ci --no-audit --no-fund

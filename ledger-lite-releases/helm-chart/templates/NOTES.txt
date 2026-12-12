@@ -1,0 +1,27 @@
+LedgerLite {{ .Chart.AppVersion }} installed as "{{ .Release.Name }}" in namespace "{{ .Release.Namespace }}".
+  storage + queue: {{ .Values.cloudProvider }}
+  database:        {{ ternary "bundled PostgreSQL" "external" .Values.postgresql.enabled }}
+  cache:           {{ ternary "bundled Valkey" "external" .Values.valkey.enabled }}
+{{- if eq .Values.cloudProvider "local" }}
+  object storage:  {{ ternary "bundled MinIO" "external S3-compatible" .Values.minio.enabled }}
+{{- end }}
+
+1. Check that it works (creates one test invoice):
+   helm test {{ .Release.Name }} -n {{ .Release.Namespace }} --logs
+
+2. Open the application:
+{{- if .Values.httpRoute.enabled }}
+   http://{{ first .Values.httpRoute.hostnames | default "<your gateway address>" }}
+{{- else if .Values.ingress.enabled }}
+   http{{ if .Values.ingress.tls }}s{{ end }}://{{ .Values.ingress.host }}
+{{- else }}
+   kubectl port-forward -n {{ .Release.Namespace }} service/{{ include "ledger-lite.componentName" (dict "root" . "component" "web") }} 8080:8080
+   then open http://127.0.0.1:8080
+{{- end }}
+
+The application has NO authentication. Do not expose it publicly without an authenticating proxy.
+{{- if or .Values.postgresql.enabled .Values.valkey.enabled }}
+
+Generated passwords are in the Secret "{{ include "ledger-lite.fullname" . }}-credentials". It and the data volumes
+are kept on uninstall; delete both for a completely clean reinstall.
+{{- end }}

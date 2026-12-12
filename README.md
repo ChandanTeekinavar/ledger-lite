@@ -7,7 +7,8 @@ A nightly job writes a usage report.
 This repository contains the **application source, a multi-stage Dockerfile per component and a
 `docker-compose.yml`** to run the whole stack in containers, plus **Kubernetes manifests for a local
 k3s cluster** in [`ledger-lite-releases/kubernetes-manifests/`](ledger-lite-releases/kubernetes-manifests).
-There are no Helm charts or CI/CD pipelines yet.
+A **Helm chart** is in [`ledger-lite-releases/helm-chart/`](ledger-lite-releases/helm-chart).
+There are no CI/CD pipelines yet.
 
 | Component | Tech | Path | What it does |
 |---|---|---|---|
@@ -108,6 +109,7 @@ scripts/        smoke-test.sh (end to end), dlq-test.sh (retry + dead-letter, lo
 */Dockerfile    one multi-stage Dockerfile (+ .dockerignore) per component; web/docker/ holds the nginx template
 docker-compose.yml   the whole stack in containers (see section 4)
 ledger-lite-releases/kubernetes-manifests/   Kustomize manifests for local k3s (see its README)
+ledger-lite-releases/helm-chart/             Helm chart (see its README and PUBLISHING.md)
 ```
 
 ---
@@ -626,6 +628,21 @@ kubectl delete -k ledger-lite-releases/kubernetes-manifests/05-observability --k
 kubectl delete namespace ledgerlite --kubeconfig "$KC" --context default   # also deletes ALL data
 ```
 
+### 5.6 Install with Helm
+
+The [Helm chart](ledger-lite-releases/helm-chart/README.md) is the shorter way, on any cluster. It can
+use the bundled PostgreSQL, Valkey and MinIO or your own services, including AWS, Google Cloud and
+Azure.
+
+```bash
+helm install ledger-lite ledger-lite-releases/helm-chart -n ledgerlite --create-namespace \
+  --wait --wait-for-jobs --kube-context <context>
+helm test ledger-lite -n ledgerlite --logs --kube-context <context>
+```
+
+Use either the manifests above **or** the chart in a namespace, not both. The images must be in a
+registry the cluster can reach: see [PUBLISHING.md](ledger-lite-releases/helm-chart/PUBLISHING.md).
+
 ---
 
 ## 6. Unit tests
@@ -849,6 +866,9 @@ Keep the bucket private (the api streams PDFs). Lifecycle rules can target these
 example moving `receipts/` to a cheaper class after 90 days.
 
 ### Building images: things the code needs
+
+The `web` and `worker` Dockerfiles cross-compile and need BuildKit (`docker buildx`, included in
+standard Docker installs).
 
 The Dockerfiles in this repository already follow these points ([section 4](#4-run-it-with-docker)).
 

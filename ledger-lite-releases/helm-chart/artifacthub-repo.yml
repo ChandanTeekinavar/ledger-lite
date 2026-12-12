@@ -1,0 +1,5 @@
+# Optional: claims "verified publisher" on Artifact Hub. See PUBLISHING.md.
+repositoryID: REPLACE_WITH_ID_FROM_ARTIFACT_HUB
+owners:
+  - name: ChandanTeekinavar
+    email: REPLACE_WITH_YOUR_PUBLIC_EMAIL

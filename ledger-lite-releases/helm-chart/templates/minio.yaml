@@ -1,0 +1,150 @@
+{{- if include "ledger-lite.minioEnabled" . }}
+{{- $name := include "ledger-lite.componentName" (dict "root" . "component" "minio") }}
+{{- $ctx := dict "root" . "component" "minio" }}
+{{- $cred := printf "%s-credentials" (include "ledger-lite.fullname" .) }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ledger-lite.labels" $ctx | nindent 4 }}
+spec:
+  selector:
+    {{- include "ledger-lite.selectorLabels" $ctx | nindent 4 }}
+  ports:
+    - {name: s3, port: 9000, targetPort: s3}
+    - {name: console, port: 9001, targetPort: console}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ledger-lite.labels" $ctx | nindent 4 }}
+spec:
+  serviceName: {{ $name }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "ledger-lite.selectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ledger-lite.selectorLabels" $ctx | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $name }}
+      {{- include "ledger-lite.podDefaults" . | nindent 6 }}
+      securityContext:
+        {{- include "ledger-lite.podSecurityContext" (dict "uid" 65532 "gid" 65532 "fsGroup" true) | nindent 8 }}
+      containers:
+        - name: minio
+          image: {{ include "ledger-lite.depImage" .Values.minio.image | quote }}
+          args: [server, /data, --console-address, ":9001"]
+          ports:
+            - {name: s3, containerPort: 9000}
+            - {name: console, containerPort: 9001}
+          env:
+            - {name: HOME, value: /tmp}
+            - {name: MINIO_ROOT_USER, value: {{ .Values.minio.auth.rootUser | quote }}}
+            - {name: MINIO_ROOT_PASSWORD, valueFrom: {secretKeyRef: {name: {{ $cred }}, key: minio-root-password}}}
+          startupProbe:
+            httpGet: {path: /minio/health/live, port: s3}
+            periodSeconds: 3
+            failureThreshold: 40
+          readinessProbe:
+            httpGet: {path: /minio/health/ready, port: s3}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /minio/health/live, port: s3}
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.minio.resources | nindent 12 }}
+          securityContext:
+            {{- include "ledger-lite.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        {{- if not .Values.minio.persistence.enabled }}
+        - {name: data, emptyDir: {}}
+        {{- end }}
+  {{- if .Values.minio.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.minio.persistence.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.minio.persistence.size }}
+  {{- end }}
+---
+{{- $init := include "ledger-lite.componentName" (dict "root" . "component" "minio-init") }}
+{{- $ictx := dict "root" . "component" "minio-init" }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $init }}
+  labels:
+    {{- include "ledger-lite.labels" $ictx | nindent 4 }}
+data:
+  minio-init.sh: |
+    {{- .Files.Get "files/minio-init.sh" | nindent 4 }}
+  policy.json: |
+    {
+      "Version": "2012-10-17",
+      "Statement": [
+        {"Effect": "Allow", "Action": ["s3:GetBucketLocation", "s3:ListBucket"], "Resource": ["arn:aws:s3:::{{ .Values.config.bucket }}"]},
+        {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject"], "Resource": ["arn:aws:s3:::{{ .Values.config.bucket }}/*"]}
+      ]
+    }
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  # A new name for each revision, because Jobs are immutable.
+  name: {{ $init }}-{{ .Release.Revision }}
+  labels:
+    {{- include "ledger-lite.labels" $ictx | nindent 4 }}
+spec:
+  backoffLimit: 20
+  activeDeadlineSeconds: 900
+  template:
+    metadata:
+      labels:
+        {{- include "ledger-lite.selectorLabels" $ictx | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $init }}
+      {{- include "ledger-lite.podDefaults" . | nindent 6 }}
+      restartPolicy: OnFailure
+      securityContext:
+        {{- include "ledger-lite.podSecurityContext" (dict "uid" 65532 "gid" 65532) | nindent 8 }}
+      containers:
+        - name: mc
+          image: {{ include "ledger-lite.depImage" .Values.minio.clientImage | quote }}
+          command: [sh, /scripts/minio-init.sh]
+          env:
+            - {name: HOME, value: /tmp}
+            - {name: MC_CONFIG_DIR, value: /tmp/.mc}
+            - {name: MINIO_URL, value: "http://{{ $name }}:9000"}
+            - {name: BUCKET, value: {{ .Values.config.bucket | quote }}}
+            - {name: MINIO_ROOT_USER, value: {{ .Values.minio.auth.rootUser | quote }}}
+            - {name: MINIO_ROOT_PASSWORD, valueFrom: {secretKeyRef: {name: {{ $cred }}, key: minio-root-password}}}
+            - {name: APP_USER, value: {{ .Values.minio.auth.appUser | quote }}}
+            - {name: APP_PASSWORD, valueFrom: {secretKeyRef: {name: {{ $cred }}, key: minio-app-password}}}
+          resources:
+            requests: {cpu: 20m, memory: 64Mi}
+            limits: {memory: 192Mi}
+          securityContext:
+            {{- include "ledger-lite.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - {name: scripts, mountPath: /scripts, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        - {name: scripts, configMap: {name: {{ $init }}}}
+{{- end }}

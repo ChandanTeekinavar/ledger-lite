@@ -1,0 +1,73 @@
+{{- $name := include "ledger-lite.componentName" (dict "root" . "component" "migrations") }}
+{{- $ctx := dict "root" . "component" "migrations" }}
+# api and worker wait (init container) until this has brought the schema up to date.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  # A new name for each revision, because Jobs are immutable.
+  name: {{ $name }}-{{ .Release.Revision }}
+  labels:
+    {{- include "ledger-lite.labels" $ctx | nindent 4 }}
+spec:
+  backoffLimit: {{ .Values.migrations.backoffLimit }}
+  activeDeadlineSeconds: 900
+  template:
+    metadata:
+      labels:
+        {{- include "ledger-lite.selectorLabels" $ctx | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $name }}
+      {{- include "ledger-lite.podDefaults" . | nindent 6 }}
+      restartPolicy: OnFailure
+      securityContext:
+        {{- include "ledger-lite.podSecurityContext" (dict "uid" 10001 "gid" 10001) | nindent 8 }}
+      initContainers:
+        # A bundled database starts at the same time as this Job, so wait until it answers.
+        - name: wait-for-database
+          image: {{ include "ledger-lite.image" (dict "root" . "image" .Values.migrations.image) | quote }}
+          imagePullPolicy: {{ .Values.migrations.image.pullPolicy }}
+          command:
+            - sh
+            - -c
+            - |
+              export DATABASE_URL="${MIGRATIONS_DATABASE_URL:-$DATABASE_URL}"
+              until out=$(alembic current 2>&1); do
+                case "$out" in *"Can't locate revision"*) break ;; esac
+                echo "waiting for the database"
+                sleep 3
+              done
+          env:
+            {{- include "ledger-lite.databaseEnv" . | nindent 12 }}
+            - name: MIGRATIONS_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ledger-lite.databaseSecret" . }}
+                  key: MIGRATIONS_DATABASE_URL
+                  optional: true
+          resources:
+            {{- toYaml .Values.migrations.resources | nindent 12 }}
+          securityContext:
+            {{- include "ledger-lite.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      containers:
+        - name: migrations
+          image: {{ include "ledger-lite.image" (dict "root" . "image" .Values.migrations.image) | quote }}
+          imagePullPolicy: {{ .Values.migrations.image.pullPolicy }}
+          command: [sh, -c, 'DATABASE_URL="${MIGRATIONS_DATABASE_URL:-$DATABASE_URL}" exec alembic upgrade head']
+          env:
+            {{- include "ledger-lite.databaseEnv" . | nindent 12 }}
+            - name: MIGRATIONS_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "ledger-lite.databaseSecret" . }}
+                  key: MIGRATIONS_DATABASE_URL
+                  optional: true
+          resources:
+            {{- toYaml .Values.migrations.resources | nindent 12 }}
+          securityContext:
+            {{- include "ledger-lite.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: tmp, emptyDir: {}}

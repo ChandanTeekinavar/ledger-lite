@@ -1,0 +1,57 @@
+{{- if .Values.metrics.serviceMonitor.enabled }}
+{{- range list "api" "worker" }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "ledger-lite.componentName" (dict "root" $ "component" .) }}
+  labels:
+    {{- include "ledger-lite.labels" (dict "root" $ "component" .) | nindent 4 }}
+    {{- with $.Values.metrics.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "ledger-lite.selectorLabels" (dict "root" $ "component" .) | nindent 6 }}
+  endpoints:
+    - {port: http, path: /metrics, interval: {{ $.Values.metrics.serviceMonitor.interval }}}
+{{- end }}
+{{- end }}
+{{- if .Values.metrics.prometheusRule.enabled }}
+{{- $ns := .Release.Namespace }}
+{{- $full := include "ledger-lite.fullname" . }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ $full }}
+  labels:
+    {{- include "ledger-lite.labels" (dict "root" . "component" "monitoring") | nindent 4 }}
+    {{- with .Values.metrics.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: {{ $full }}
+      rules:
+        - alert: LedgerLiteJobDeadLettered
+          expr: increase(ledgerlite_worker_jobs_total{namespace="{{ $ns }}",result="dead_letter"}[15m]) > 0
+          labels: {severity: warning}
+          annotations:
+            summary: A receipt job was moved to the dead-letter queue.
+        - alert: LedgerLiteApiHighErrorRatio
+          expr: |
+            sum(rate(ledgerlite_http_requests_total{namespace="{{ $ns }}",status=~"5.."}[5m]))
+              / sum(rate(ledgerlite_http_requests_total{namespace="{{ $ns }}"}[5m])) > 0.05
+          for: 10m
+          labels: {severity: critical}
+          annotations:
+            summary: More than 5% of api requests are failing with 5xx.
+        - alert: LedgerLiteTargetDown
+          expr: up{namespace="{{ $ns }}",job=~"{{ $full }}-(api|worker)"} == 0
+          for: 5m
+          labels: {severity: critical}
+          annotations:
+            summary: {{ "\"{{ $labels.job }} pod {{ $labels.pod }} cannot be scraped.\"" }}
+{{- end }}
