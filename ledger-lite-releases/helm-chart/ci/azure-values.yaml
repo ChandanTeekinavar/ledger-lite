@@ -1,0 +1,5 @@
+cloudProvider: azure
+azure: {storageAccountUrl: "https://acct.blob.core.windows.net", serviceBusNamespace: acct.servicebus.windows.net}
+api: {podLabels: {azure.workload.identity/use: "true"}}
+worker: {podLabels: {azure.workload.identity/use: "true"}}
+reportCron: {podLabels: {azure.workload.identity/use: "true"}}

@@ -1,0 +1,4 @@
+cloudProvider: gcp
+config: {maxAttempts: 5}
+gcp: {projectId: my-project, pubsubTopic: ledgerlite-jobs, pubsubSubscription: ledgerlite-jobs-worker}
+api: {serviceAccount: {annotations: {iam.gke.io/gcp-service-account: api@my-project.iam.gserviceaccount.com}}}

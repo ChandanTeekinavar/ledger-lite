@@ -1,0 +1,50 @@
+{{- if .Values.reportCron.enabled }}
+{{- $name := include "ledger-lite.componentName" (dict "root" . "component" "report-cron") }}
+{{- $ctx := dict "root" . "component" "report-cron" }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ledger-lite.labels" $ctx | nindent 4 }}
+spec:
+  schedule: {{ .Values.reportCron.schedule | quote }}
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      activeDeadlineSeconds: 600
+      template:
+        metadata:
+          labels:
+            {{- include "ledger-lite.selectorLabels" $ctx | nindent 12 }}
+            {{- with .Values.reportCron.podLabels }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+        spec:
+          serviceAccountName: {{ $name }}
+          {{- include "ledger-lite.podDefaults" . | nindent 10 }}
+          restartPolicy: OnFailure
+          securityContext:
+            {{- include "ledger-lite.podSecurityContext" (dict "uid" 10001 "gid" 10001) | nindent 12 }}
+          containers:
+            - name: report
+              image: {{ include "ledger-lite.image" (dict "root" . "image" .Values.reportCron.image) | quote }}
+              imagePullPolicy: {{ .Values.reportCron.image.pullPolicy }}
+              envFrom:
+                {{- include "ledger-lite.envFrom" . | nindent 16 }}
+              env:
+                {{- include "ledger-lite.databaseEnv" . | nindent 16 }}
+              resources:
+                {{- toYaml .Values.reportCron.resources | nindent 16 }}
+              securityContext:
+                {{- include "ledger-lite.containerSecurityContext" . | nindent 16 }}
+              volumeMounts:
+                - {name: tmp, mountPath: /tmp}
+          volumes:
+            - {name: tmp, emptyDir: {}}
+{{- end }}

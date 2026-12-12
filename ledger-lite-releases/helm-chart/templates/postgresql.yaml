@@ -1,0 +1,105 @@
+{{- if .Values.postgresql.enabled }}
+{{- $name := include "ledger-lite.componentName" (dict "root" . "component" "postgres") }}
+{{- $ctx := dict "root" . "component" "postgres" }}
+{{- $cred := printf "%s-credentials" (include "ledger-lite.fullname" .) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-initdb
+  labels:
+    {{- include "ledger-lite.labels" $ctx | nindent 4 }}
+data:
+  10-roles.sh: |
+    {{- .Files.Get "files/initdb-roles.sh" | nindent 4 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ledger-lite.labels" $ctx | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "ledger-lite.selectorLabels" $ctx | nindent 4 }}
+  ports:
+    - {name: postgres, port: 5432, targetPort: postgres}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ledger-lite.labels" $ctx | nindent 4 }}
+spec:
+  serviceName: {{ $name }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "ledger-lite.selectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ledger-lite.selectorLabels" $ctx | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $name }}
+      {{- include "ledger-lite.podDefaults" . | nindent 6 }}
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        {{- include "ledger-lite.podSecurityContext" (dict "uid" 70 "gid" 70 "fsGroup" true) | nindent 8 }}
+      containers:
+        - name: postgres
+          image: {{ include "ledger-lite.depImage" .Values.postgresql.image | quote }}
+          ports:
+            - {name: postgres, containerPort: 5432}
+          env:
+            - {name: POSTGRES_USER, value: postgres}
+            - {name: POSTGRES_DB, value: {{ .Values.postgresql.auth.database | quote }}}
+            - {name: POSTGRES_PASSWORD, valueFrom: {secretKeyRef: {name: {{ $cred }}, key: postgres-password}}}
+            - {name: OWNER_PASSWORD, valueFrom: {secretKeyRef: {name: {{ $cred }}, key: owner-password}}}
+            - {name: APP_PASSWORD, valueFrom: {secretKeyRef: {name: {{ $cred }}, key: app-password}}}
+          startupProbe:
+            exec: {command: [sh, -c, 'pg_isready -h 127.0.0.1 -U postgres -d "$POSTGRES_DB"']}
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            exec: {command: [sh, -c, 'pg_isready -h 127.0.0.1 -U postgres -d "$POSTGRES_DB"']}
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            exec: {command: [sh, -c, 'pg_isready -h 127.0.0.1 -U postgres -d "$POSTGRES_DB"']}
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            {{- toYaml .Values.postgresql.resources | nindent 12 }}
+          securityContext:
+            {{- include "ledger-lite.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql}
+            - {name: run, mountPath: /var/run/postgresql}
+            - {name: tmp, mountPath: /tmp}
+            - {name: dshm, mountPath: /dev/shm}
+            - {name: initdb, mountPath: /docker-entrypoint-initdb.d, readOnly: true}
+      volumes:
+        - {name: run, emptyDir: {}}
+        - {name: tmp, emptyDir: {}}
+        - {name: dshm, emptyDir: {medium: Memory, sizeLimit: 128Mi}}
+        - {name: initdb, configMap: {name: {{ $name }}-initdb}}
+        {{- if not .Values.postgresql.persistence.enabled }}
+        - {name: data, emptyDir: {}}
+        {{- end }}
+  {{- if .Values.postgresql.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.postgresql.persistence.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.postgresql.persistence.size }}
+  {{- end }}
+{{- end }}

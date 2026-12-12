@@ -1,0 +1,90 @@
+{{- $name := include "ledger-lite.componentName" (dict "root" . "component" "worker") }}
+{{- $ctx := dict "root" . "component" "worker" }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ledger-lite.labels" $ctx | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "ledger-lite.selectorLabels" $ctx | nindent 4 }}
+  ports:
+    - {name: http, port: 8081, targetPort: http}
+---
+# A StatefulSet keeps pod names stable: the Valkey queue recovers a crashed worker's in-flight
+# jobs only when a worker with the same WORKER_ID starts again.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ledger-lite.labels" $ctx | nindent 4 }}
+spec:
+  serviceName: {{ $name }}
+  replicas: {{ .Values.worker.replicaCount }}
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      {{- include "ledger-lite.selectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ledger-lite.selectorLabels" $ctx | nindent 8 }}
+        {{- with .Values.worker.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include "ledger-lite.configChecksum" . }}
+        {{- with .Values.worker.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ $name }}
+      {{- include "ledger-lite.podDefaults" . | nindent 6 }}
+      {{- include "ledger-lite.scheduling" .Values.worker | nindent 6 }}
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        {{- include "ledger-lite.podSecurityContext" (dict "uid" 1654 "gid" 1654) | nindent 8 }}
+      initContainers:
+        {{- include "ledger-lite.waitForSchema" . | nindent 8 }}
+      containers:
+        - name: worker
+          image: {{ include "ledger-lite.image" (dict "root" . "image" .Values.worker.image) | quote }}
+          imagePullPolicy: {{ .Values.worker.image.pullPolicy }}
+          ports:
+            - {name: http, containerPort: 8081}
+          envFrom:
+            {{- include "ledger-lite.envFrom" . | nindent 12 }}
+          env:
+            {{- include "ledger-lite.databaseEnv" . | nindent 12 }}
+            {{- include "ledger-lite.redisEnv" . | nindent 12 }}
+            - {name: WORKER_ID, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: WORKER_PORT, value: "8081"}
+            - {name: WORKER_CONCURRENCY, value: {{ .Values.worker.concurrency | quote }}}
+            - {name: MAX_ATTEMPTS, value: {{ .Values.config.maxAttempts | quote }}}
+            - {name: SHUTDOWN_TIMEOUT_SECONDS, value: "30"}
+            {{- with .Values.worker.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          startupProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 3
+            failureThreshold: 40
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 20
+            timeoutSeconds: 3
+          resources:
+            {{- toYaml .Values.worker.resources | nindent 12 }}
+          securityContext:
+            {{- include "ledger-lite.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: tmp, emptyDir: {sizeLimit: 256Mi}}

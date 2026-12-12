@@ -1,0 +1,232 @@
+# Default values for the ledger-lite chart. The defaults install everything in the cluster:
+# application, PostgreSQL, Valkey and MinIO. See README.md for external services and clouds.
+
+nameOverride: ""
+fullnameOverride: ""
+clusterDomain: cluster.local
+
+# DNS settings for every pod. With ndots 2, a hostname with two or more dots (a full service name
+# or an external host) is looked up as written first. The images are Alpine based, and Alpine can
+# fail to resolve such names when a node adds its own DNS search domain.
+dnsConfig:
+  options:
+    - {name: ndots, value: "2"}
+
+global:
+  imagePullSecrets: []   # e.g. [{name: ghcr-secret}]
+
+# Where objects and jobs go. One setting selects BOTH storage and queue:
+#   local  S3-compatible storage (bundled MinIO or your own) + Valkey queue
+#   aws    S3 + SQS
+#   gcp    Cloud Storage + Pub/Sub
+#   azure  Blob Storage + Service Bus
+cloudProvider: local
+
+config:
+  appEnv: production
+  logLevel: INFO
+  bucket: ledgerlite-receipts      # bucket (S3/GCS/MinIO) or container (Azure)
+  queueName: ledgerlite-jobs       # Valkey list, SQS queue or Service Bus queue
+  maxAttempts: 3                   # keep equal to the queue's max-delivery setting (Pub/Sub minimum is 5)
+
+# --- Cloud settings (only the block matching cloudProvider is used) ---
+aws:
+  region: ""                       # required for aws
+  sqsQueueUrl: ""                  # optional
+  sqsDlqUrl: ""                    # optional
+gcp:
+  projectId: ""                    # required for gcp
+  pubsubTopic: ""                  # required
+  pubsubSubscription: ""           # required
+  pubsubDeadLetterTopic: ""        # optional
+azure:
+  storageAccountUrl: ""            # required, https://<account>.blob.core.windows.net
+  serviceBusNamespace: ""          # required, <namespace>.servicebus.windows.net
+
+# --- PostgreSQL ---
+postgresql:
+  enabled: true                    # false: use externalDatabase
+  image:
+    repository: postgres
+    tag: 19.0-alpine3.25
+  auth:
+    database: ledgerlite
+    # Empty passwords are generated on first install and then kept.
+    postgresPassword: ""
+    ownerPassword: ""
+    appPassword: ""
+  persistence:
+    enabled: true
+    size: 2Gi
+    storageClass: ""
+  resources:
+    requests: {cpu: 100m, memory: 192Mi}
+    limits: {memory: 512Mi}
+
+externalDatabase:
+  host: ""
+  port: 5432
+  database: ledgerlite
+  sslmode: ""                      # e.g. require
+  # Application user (read and write).
+  username: ""
+  password: ""
+  # User with DDL rights for migrations. Empty: the application user is used.
+  migrationsUsername: ""
+  migrationsPassword: ""
+  # Or: an existing Secret with keys DATABASE_URL and, optionally, MIGRATIONS_DATABASE_URL.
+  existingSecret: ""
+
+# --- Valkey (cache, and the queue when cloudProvider=local) ---
+valkey:
+  enabled: true                    # false: use externalRedis
+  image:
+    repository: valkey/valkey
+    tag: 9.2.1-alpine3.24
+  auth:
+    password: ""                   # generated when empty
+  maxMemory: 160mb
+  persistence:
+    enabled: true
+    size: 1Gi
+    storageClass: ""
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+
+externalRedis:
+  host: ""
+  port: 6379
+  database: 0
+  tls: false
+  username: ""
+  password: ""
+  existingSecret: ""               # existing Secret with key REDIS_URL
+
+# --- MinIO (only when cloudProvider=local) ---
+minio:
+  enabled: true                    # false: use externalObjectStorage
+  image:
+    repository: cgr.dev/chainguard/minio
+    digest: sha256:b76ffa2ab2e8ce1e2616995370c6c512c8acca40643f3c4240be6b1a67ae504c
+  clientImage:
+    repository: cgr.dev/chainguard/minio-client
+    digest: sha256:c90807a9980c5e12ade4a73c332dcc3849848cdfe8f81aaff6187e7807251ae6
+  auth:
+    rootUser: ledgerlite-admin
+    rootPassword: ""               # generated when empty
+    appUser: ledgerlite-app        # bucket-scoped user used by the application
+    appPassword: ""                # generated when empty
+  persistence:
+    enabled: true
+    size: 5Gi
+    storageClass: ""
+  resources:
+    requests: {cpu: 50m, memory: 192Mi}
+    limits: {memory: 512Mi}
+
+# Your own S3-compatible store (cloudProvider=local and minio.enabled=false).
+# The bucket (config.bucket) must already exist.
+externalObjectStorage:
+  endpoint: ""                     # e.g. https://s3.ap-south-1.amazonaws.com or http://minio.storage:9000
+  region: us-east-1
+  accessKey: ""
+  secretKey: ""
+  existingSecret: ""               # existing Secret with keys AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY
+
+# --- Application components ---
+# Image tag defaults to the chart's appVersion.
+api:
+  image: {repository: ghcr.io/chandanteekinavar/ledger-lite-api, tag: "", pullPolicy: IfNotPresent}
+  replicaCount: 2                  # ignored when autoscaling is enabled
+  autoscaling: {enabled: true, minReplicas: 2, maxReplicas: 4, targetCPUUtilizationPercentage: 75}
+  podDisruptionBudget: {enabled: true, minAvailable: 1}
+  resources:
+    requests: {cpu: 100m, memory: 160Mi}
+    limits: {memory: 384Mi}
+  maxUploadMb: 10
+  extraEnv: []
+  serviceAccount: {annotations: {}}  # IRSA / Workload Identity annotations
+  podLabels: {}                      # e.g. azure.workload.identity/use: "true"
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+worker:
+  image: {repository: ghcr.io/chandanteekinavar/ledger-lite-worker, tag: "", pullPolicy: IfNotPresent}
+  replicaCount: 1
+  concurrency: 1
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {memory: 384Mi}
+  extraEnv: []
+  serviceAccount: {annotations: {}}
+  podLabels: {}
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+web:
+  image: {repository: ghcr.io/chandanteekinavar/ledger-lite-web, tag: "", pullPolicy: IfNotPresent}
+  replicaCount: 2
+  podDisruptionBudget: {enabled: true, minAvailable: 1}
+  resources:
+    requests: {cpu: 10m, memory: 24Mi}
+    limits: {memory: 96Mi}
+  serviceAccount: {annotations: {}}
+  podLabels: {}
+  podAnnotations: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+migrations:
+  image: {repository: ghcr.io/chandanteekinavar/ledger-lite-migrations, tag: "", pullPolicy: IfNotPresent}
+  backoffLimit: 20
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 192Mi}
+
+reportCron:
+  enabled: true
+  image: {repository: ghcr.io/chandanteekinavar/ledger-lite-report-cron, tag: "", pullPolicy: IfNotPresent}
+  schedule: "15 0 * * *"           # UTC
+  resources:
+    requests: {cpu: 50m, memory: 96Mi}
+    limits: {memory: 256Mi}
+  serviceAccount: {annotations: {}}
+  podLabels: {}
+
+# --- Exposure (both off by default; see NOTES after install) ---
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}                  # allow uploads of 11 MB, e.g. nginx.ingress.kubernetes.io/proxy-body-size: 11m
+  host: ledgerlite.example.com
+  tls: []                          # [{secretName: ledgerlite-tls, hosts: [ledgerlite.example.com]}]
+
+httpRoute:
+  enabled: false
+  annotations: {}
+  parentRefs: []                   # [{name: my-gateway, namespace: gateway-ns, sectionName: http}]
+  hostnames: []                    # [ledgerlite.example.com]
+
+# Restricts who can reach the bundled PostgreSQL, Valkey and MinIO to this release's pods.
+# Needs a CNI that enforces NetworkPolicy.
+networkPolicy:
+  enabled: true
+
+metrics:
+  serviceMonitor:
+    enabled: false                 # needs the Prometheus Operator CRDs
+    labels: {}                     # e.g. {release: prometheus}
+    interval: 30s
+  prometheusRule:
+    enabled: false
+    labels: {}
+
+# `helm test` creates one test invoice with a receipt and waits for its PDF.
+tests:
+  enabled: true

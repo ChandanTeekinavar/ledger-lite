@@ -1,0 +1,4 @@
+ingress: {enabled: true, className: nginx, host: ledgerlite.example.com, tls: [{secretName: tls, hosts: [ledgerlite.example.com]}]}
+httpRoute: {enabled: true, parentRefs: [{name: gw, namespace: gw-ns}], hostnames: [ledgerlite.example.com]}
+metrics: {serviceMonitor: {enabled: true}, prometheusRule: {enabled: true}}
+global: {imagePullSecrets: [{name: regcred}]}

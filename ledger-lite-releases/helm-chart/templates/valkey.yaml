@@ -1,0 +1,96 @@
+{{- if .Values.valkey.enabled }}
+{{- $name := include "ledger-lite.componentName" (dict "root" . "component" "valkey") }}
+{{- $ctx := dict "root" . "component" "valkey" }}
+{{- $cred := printf "%s-credentials" (include "ledger-lite.fullname" .) }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ledger-lite.labels" $ctx | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "ledger-lite.selectorLabels" $ctx | nindent 4 }}
+  ports:
+    - {name: valkey, port: 6379, targetPort: valkey}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "ledger-lite.labels" $ctx | nindent 4 }}
+spec:
+  serviceName: {{ $name }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "ledger-lite.selectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ledger-lite.selectorLabels" $ctx | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $name }}
+      {{- include "ledger-lite.podDefaults" . | nindent 6 }}
+      securityContext:
+        {{- include "ledger-lite.podSecurityContext" (dict "uid" 999 "gid" 1000 "fsGroup" true) | nindent 8 }}
+      containers:
+        - name: valkey
+          image: {{ include "ledger-lite.depImage" .Values.valkey.image | quote }}
+          # noeviction: this instance can also be the job queue, so keys must never be evicted.
+          args:
+            - valkey-server
+            - --appendonly
+            - "yes"
+            - --dir
+            - /data
+            - --maxmemory
+            - {{ .Values.valkey.maxMemory | quote }}
+            - --maxmemory-policy
+            - noeviction
+            - --requirepass
+            - $(VALKEY_PASSWORD)
+          ports:
+            - {name: valkey, containerPort: 6379}
+          env:
+            - {name: VALKEY_PASSWORD, valueFrom: {secretKeyRef: {name: {{ $cred }}, key: valkey-password}}}
+            - {name: REDISCLI_AUTH, valueFrom: {secretKeyRef: {name: {{ $cred }}, key: valkey-password}}}
+          startupProbe:
+            exec: {command: [sh, -c, "valkey-cli ping | grep -q PONG"]}
+            periodSeconds: 3
+            failureThreshold: 40
+          readinessProbe:
+            exec: {command: [sh, -c, "valkey-cli ping | grep -q PONG"]}
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            tcpSocket: {port: valkey}
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.valkey.resources | nindent 12 }}
+          securityContext:
+            {{- include "ledger-lite.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: tmp, emptyDir: {}}
+        {{- if not .Values.valkey.persistence.enabled }}
+        - {name: data, emptyDir: {}}
+        {{- end }}
+  {{- if .Values.valkey.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.valkey.persistence.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.valkey.persistence.size }}
+  {{- end }}
+{{- end }}
