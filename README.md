@@ -663,8 +663,8 @@ kubectl delete namespace ledgerlite --context "$CTX"
 | Symptom | Cause and fix |
 |---|---|
 | `cannot reuse a name that is still in use` | It is already installed. Use `helm upgrade`, or remove it (5.6) |
-| Pods stay `Pending` | No default StorageClass, or not enough memory: `kubectl describe pod <name> -n ledgerlite` |
-| api and worker stay in `Init` | Migrations have not finished: `kubectl logs job/ledger-lite-migrations-1 -c wait-for-database -n ledgerlite` |
+| Pods stay `Pending` | No default StorageClass, or not enough memory: `kubectl describe pod <name> -n ledgerlite --context "$CTX"` |
+| api and worker stay in `Init` | Migrations have not finished: `kubectl logs job/ledger-lite-migrations-1 -c wait-for-database -n ledgerlite --context "$CTX"` |
 | `password authentication failed` | Old data volumes with a new password Secret. Remove both (5.6) and install again |
 
 Plain Kustomize manifests for a single-node k3s cluster are also available in
