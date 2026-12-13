@@ -4,10 +4,9 @@ LedgerLite is a small expense and invoice SaaS. Users create invoices, upload re
 images or PDFs, and a background worker turns each receipt into a one-page PDF summary.
 A nightly job writes a usage report.
 
-This repository contains the **application source, a multi-stage Dockerfile per component and a
-`docker-compose.yml`** to run the whole stack in containers, plus **Kubernetes manifests for a local
-k3s cluster** in [`ledger-lite-releases/kubernetes-manifests/`](ledger-lite-releases/kubernetes-manifests).
-A **Helm chart** is in [`ledger-lite-releases/helm-chart/`](ledger-lite-releases/helm-chart).
+This repository contains the **application source**, a multi-stage Dockerfile per component, a
+`docker-compose.yml`, a published **Helm chart** ([section 5](#5-run-it-on-kubernetes-helm)) and plain
+[Kubernetes manifests](ledger-lite-releases/kubernetes-manifests) for a local k3s cluster.
 There are no CI/CD pipelines yet.
 
 | Component | Tech | Path | What it does |
@@ -40,7 +39,7 @@ Workload Identity.
 2. [Prerequisites](#2-prerequisites)
 3. [Run it locally (step by step)](#3-run-it-locally-step-by-step)
 4. [Run it with Docker](#4-run-it-with-docker)
-5. [Run it on Kubernetes (local k3s)](#5-run-it-on-kubernetes-local-k3s)
+5. [Run it on Kubernetes (Helm)](#5-run-it-on-kubernetes-helm)
 6. [Unit tests](#6-unit-tests)
 7. [Environment variable reference](#7-environment-variable-reference)
 8. [Notes for the DevOps engineer](#8-notes-for-the-devops-engineer)
@@ -548,100 +547,129 @@ and set `CORS_ORIGINS` on the api.
 
 ---
 
-## 5. Run it on Kubernetes (local k3s)
+## 5. Run it on Kubernetes (Helm)
 
-The manifests in [`ledger-lite-releases/kubernetes-manifests/`](ledger-lite-releases/kubernetes-manifests)
-run the whole stack (PostgreSQL, Valkey, MinIO, migrations, api, worker, web, report-cron) on a
-**single-node k3s cluster** with `CLOUD_PROVIDER=local`. Design notes, updates and troubleshooting
-are in [their README](ledger-lite-releases/kubernetes-manifests/README.md).
+One `helm install` runs the whole application on a Kubernetes cluster: web, api, worker, migrations,
+nightly report, and PostgreSQL, Valkey and MinIO. The chart and images are public, so you do **not**
+need to clone this repository or build anything.
+
+[![Artifact Hub](https://img.shields.io/badge/Artifact%20Hub-ledger--lite-417598)](https://artifacthub.io/packages/helm/ledger-lite/ledger-lite)
 
 ### 5.1 Prerequisites
 
-- k3s with the `local-path` StorageClass and metrics-server
-- Envoy Gateway, with a Gateway named `envoy-gateway` in `envoy-gateway-system` (HTTP, port 80)
-- Prometheus Operator CRDs (only for the monitoring layer)
-- `kubectl`, Docker, `openssl` and `sudo`
+- A Kubernetes cluster **1.30 or newer**, with `amd64` or `arm64` nodes (k3s, kind, EKS, GKE, AKS, ...)
+- A default StorageClass (`kubectl get storageclass` shows one marked `(default)`)
+- About 1.5 GiB of free memory on the cluster
+- `kubectl`, and `helm` 3.14 or newer
+- Optional: metrics-server, for autoscaling
 
-Every command names the cluster explicitly, so the current context is never used.
+### 5.2 Install
 
-### 5.2 Build the images and load them into k3s
-
-No registry is needed. Run from the repository root:
-
-```bash
-TAG=f4acfa7    # must match "newTag" in 02-jobs/ and 03-apps/kustomization.yaml
-for c in api worker web migrations report-cron; do
-  docker build -t ledgerlite/$c:$TAG $c
-  docker save ledgerlite/$c:$TAG | sudo k3s ctr -n k8s.io images import -
-done
-```
-
-### 5.3 Create the secrets and deploy
+Name your cluster once; every command below uses it.
 
 ```bash
-cd ledger-lite-releases/kubernetes-manifests
-./generate-secrets.sh        # random passwords in 00-base/secrets/*.env (gitignored: back them up)
-
-KC=/etc/rancher/k3s/k3s.yaml
-kubectl apply -k 00-base    --kubeconfig "$KC" --context default   # namespace, config, secrets
-kubectl apply -k 04-network --kubeconfig "$KC" --context default   # NetworkPolicies, HTTPRoute
-kubectl apply -k 01-data    --kubeconfig "$KC" --context default   # PostgreSQL, Valkey, MinIO
-for s in postgres valkey minio; do
-  kubectl rollout status statefulset/$s -n ledgerlite --timeout=240s --kubeconfig "$KC" --context default
-done
-
-kubectl apply -k 02-jobs --kubeconfig "$KC" --context default      # bucket setup and migrations
-kubectl wait --for=condition=complete job/minio-init job/migrations -n ledgerlite --timeout=300s \
-  --kubeconfig "$KC" --context default
-
-kubectl apply -k 03-apps          --kubeconfig "$KC" --context default   # api, worker, web, report-cron
-kubectl apply -k 05-observability --kubeconfig "$KC" --context default   # ServiceMonitors, alerts
-kubectl get pods -n ledgerlite --kubeconfig "$KC" --context default
+kubectl config get-contexts          # pick the name of your cluster
+CTX=my-cluster                       # <- replace with that name
 ```
 
-Long-running pods should be `Running` and ready, and the two Jobs `Completed`.
+For a cluster that has its own kubeconfig file (k3s), also point to the file:
+
+```bash
+export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+CTX=default
+```
+
+Install and wait until everything is ready (a few minutes the first time, while images download):
+
+```bash
+helm install ledger-lite oci://ghcr.io/chandanteekinavar/charts/ledger-lite --version 0.1.0 \
+  --namespace ledgerlite --create-namespace \
+  --wait --wait-for-jobs --timeout 10m --kube-context "$CTX"
+```
+
+### 5.3 Check that it works
+
+```bash
+helm test ledger-lite --namespace ledgerlite --logs --kube-context "$CTX"
+kubectl get pods --namespace ledgerlite --context "$CTX"
+```
+
+The test creates one invoice, uploads a receipt and downloads the generated PDF. It ends with
+`LedgerLite is working.` Pods are `Running`, and the migration, setup and test pods `Completed`.
 
 ### 5.4 Open the application
 
-Add the Gateway's address to `/etc/hosts` (find it with `kubectl get gateway -A`), for example:
-
-```
-10.30.1.1  ledgerlite.test
+```bash
+kubectl port-forward --address 127.0.0.1 --namespace ledgerlite service/ledger-lite-web 8080:8080 --context "$CTX"
 ```
 
-Then open **http://ledgerlite.test**. It is plain HTTP with no authentication, so keep it local.
+Leave it running and open **http://127.0.0.1:8080**.
 
-To check the API without editing `/etc/hosts`:
+> **There is no authentication.** Anyone who can reach the application sees every invoice.
+
+To use a hostname instead, enable an Ingress or a Gateway API HTTPRoute. For an Ingress
+(change the class and host to yours):
 
 ```bash
-curl -s --resolve ledgerlite.test:80:10.30.1.1 http://ledgerlite.test/api/invoices
+helm upgrade ledger-lite oci://ghcr.io/chandanteekinavar/charts/ledger-lite --version 0.1.0 \
+  --namespace ledgerlite --reuse-values --kube-context "$CTX" \
+  --set ingress.enabled=true --set ingress.className=nginx --set ingress.host=ledgerlite.example.com \
+  --set-string 'ingress.annotations.nginx\.ingress\.kubernetes\.io/proxy-body-size=11m'
 ```
 
-The full smoke test is described in the
-[manifests README](ledger-lite-releases/kubernetes-manifests/README.md#verify).
-
-### 5.5 Remove
+For an HTTPRoute (use your Gateway's name and namespace, from `kubectl get gateway -A`):
 
 ```bash
-KC=/etc/rancher/k3s/k3s.yaml
-kubectl delete -k ledger-lite-releases/kubernetes-manifests/05-observability --kubeconfig "$KC" --context default
-kubectl delete namespace ledgerlite --kubeconfig "$KC" --context default   # also deletes ALL data
+helm upgrade ledger-lite oci://ghcr.io/chandanteekinavar/charts/ledger-lite --version 0.1.0 \
+  --namespace ledgerlite --reuse-values --kube-context "$CTX" \
+  --set httpRoute.enabled=true \
+  --set 'httpRoute.parentRefs[0].name=envoy-gateway' \
+  --set 'httpRoute.parentRefs[0].namespace=envoy-gateway-system' \
+  --set 'httpRoute.hostnames[0]=ledgerlite.test'
 ```
 
-### 5.6 Install with Helm
+Point the hostname at the Ingress or Gateway address (DNS, or a line in `/etc/hosts`).
 
-The [Helm chart](ledger-lite-releases/helm-chart/README.md) is the shorter way, on any cluster. It can
-use the bundled PostgreSQL, Valkey and MinIO or your own services, including AWS, Google Cloud and
-Azure.
+### 5.5 Use your own database, cache, storage or a cloud
+
+The bundled services suit development and testing. Put your settings in a `my-values.yaml` file and
+add `-f my-values.yaml` to the install command:
+
+| You want | See |
+|---|---|
+| Your own PostgreSQL, Valkey/Redis or S3-compatible storage | [chart README](ledger-lite-releases/helm-chart/README.md#choose-your-services) |
+| AWS (S3 + SQS), Google Cloud (Storage + Pub/Sub) or Azure (Blob + Service Bus) | the same page, under AWS, Google Cloud and Azure |
+| All settings | `helm show values oci://ghcr.io/chandanteekinavar/charts/ledger-lite --version 0.1.0` |
+
+The cloud settings have not been tested against real cloud accounts.
+
+### 5.6 Remove
 
 ```bash
-helm install ledger-lite ledger-lite-releases/helm-chart -n ledgerlite --create-namespace \
-  --wait --wait-for-jobs --kube-context <context>
-helm test ledger-lite -n ledgerlite --logs --kube-context <context>
+helm uninstall ledger-lite --namespace ledgerlite --kube-context "$CTX"
 ```
 
-Use either the manifests above **or** the chart in a namespace, not both. The images must be in a
-registry the cluster can reach: see [PUBLISHING.md](ledger-lite-releases/helm-chart/PUBLISHING.md).
+This keeps your data and generated passwords, so installing again brings everything back. To delete
+them too:
+
+```bash
+kubectl delete secret ledger-lite-credentials --namespace ledgerlite --context "$CTX"
+kubectl delete pvc --namespace ledgerlite -l app.kubernetes.io/instance=ledger-lite --context "$CTX"
+kubectl delete namespace ledgerlite --context "$CTX"
+```
+
+### 5.7 If something fails
+
+| Symptom | Cause and fix |
+|---|---|
+| `cannot reuse a name that is still in use` | It is already installed. Use `helm upgrade`, or remove it (5.6) |
+| Pods stay `Pending` | No default StorageClass, or not enough memory: `kubectl describe pod <name> -n ledgerlite --context "$CTX"` |
+| api and worker stay in `Init` | Migrations have not finished: `kubectl logs job/ledger-lite-migrations-1 -c wait-for-database -n ledgerlite --context "$CTX"` |
+| `password authentication failed` | Old data volumes with a new password Secret. Remove both (5.6) and install again |
+
+Plain Kustomize manifests for a single-node k3s cluster are also available in
+[`ledger-lite-releases/kubernetes-manifests/`](ledger-lite-releases/kubernetes-manifests/README.md),
+as an alternative to the chart. Do not use both in the same namespace.
 
 ---
 
