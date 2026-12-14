@@ -59,6 +59,7 @@ spec:
             {{- include "ledger-lite.envFrom" . | nindent 12 }}
           env:
             {{- include "ledger-lite.databaseEnv" . | nindent 12 }}
+            {{- include "ledger-lite.storageEnv" . | nindent 12 }}
             {{- include "ledger-lite.redisEnv" . | nindent 12 }}
             - {name: WORKER_ID, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
             - {name: WORKER_PORT, value: "8081"}

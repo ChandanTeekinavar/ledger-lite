@@ -39,6 +39,7 @@ spec:
                 {{- include "ledger-lite.envFrom" . | nindent 16 }}
               env:
                 {{- include "ledger-lite.databaseEnv" . | nindent 16 }}
+                {{- include "ledger-lite.storageEnv" . | nindent 16 }}
               resources:
                 {{- toYaml .Values.reportCron.resources | nindent 16 }}
               securityContext:

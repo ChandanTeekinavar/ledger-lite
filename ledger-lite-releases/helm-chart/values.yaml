@@ -48,10 +48,17 @@ postgresql:
   enabled: true                    # false: use externalDatabase
   image:
     repository: postgres
-    tag: 19.0-alpine3.25
+    # Keep the major version your managed database will run. Changing the major version of an
+    # existing volume needs a dump and restore; the chart refuses to do it in place.
+    tag: 17.12-alpine3.25
+    digest: sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
   auth:
     database: ledgerlite
-    # Empty passwords are generated on first install and then kept.
+    # Empty passwords are generated on first install and then kept. That needs `helm install` or
+    # Flux; tools that run `helm template` (Argo CD) would generate new ones on every sync, so set
+    # the passwords or an existingSecret there.
+    # existingSecret keys: postgres-password, owner-password, app-password (URL-safe characters only).
+    existingSecret: ""
     postgresPassword: ""
     ownerPassword: ""
     appPassword: ""
@@ -83,8 +90,10 @@ valkey:
   image:
     repository: valkey/valkey
     tag: 9.2.1-alpine3.24
+    digest: sha256:89a978dab433c98ba6dfcd06cb94a8adb57ccc465306d35e4e03bd3ce5083b66
   auth:
     password: ""                   # generated when empty
+    existingSecret: ""             # key valkey-password (URL-safe characters only)
   maxMemory: 160mb
   persistence:
     enabled: true
@@ -113,6 +122,7 @@ minio:
     repository: cgr.dev/chainguard/minio-client
     digest: sha256:c90807a9980c5e12ade4a73c332dcc3849848cdfe8f81aaff6187e7807251ae6
   auth:
+    existingSecret: ""             # keys minio-root-password, minio-app-password
     rootUser: ledgerlite-admin
     rootPassword: ""               # generated when empty
     appUser: ledgerlite-app        # bucket-scoped user used by the application
@@ -135,11 +145,14 @@ externalObjectStorage:
   existingSecret: ""               # existing Secret with keys AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY
 
 # --- Application components ---
-# Image tag defaults to the chart's appVersion.
+# Image tag defaults to the chart's appVersion. Set digest (sha256:...) to deploy exactly one build.
 api:
-  image: {repository: ghcr.io/chandanteekinavar/ledger-lite-api, tag: "", pullPolicy: IfNotPresent}
+  image: {repository: ghcr.io/chandanteekinavar/ledger-lite-api, tag: "", digest: "", pullPolicy: IfNotPresent}
   replicaCount: 2                  # ignored when autoscaling is enabled
   autoscaling: {enabled: true, minReplicas: 2, maxReplicas: 4, targetCPUUtilizationPercentage: 75}
+  # Prefer replicas on different nodes. ScheduleAnyway still lets a single-node cluster work; use
+  # DoNotSchedule to require it.
+  topologySpread: {enabled: true, maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway}
   podDisruptionBudget: {enabled: true, minAvailable: 1}
   resources:
     requests: {cpu: 100m, memory: 160Mi}
@@ -154,7 +167,7 @@ api:
   affinity: {}
 
 worker:
-  image: {repository: ghcr.io/chandanteekinavar/ledger-lite-worker, tag: "", pullPolicy: IfNotPresent}
+  image: {repository: ghcr.io/chandanteekinavar/ledger-lite-worker, tag: "", digest: "", pullPolicy: IfNotPresent}
   replicaCount: 1
   concurrency: 1
   resources:
@@ -169,8 +182,11 @@ worker:
   affinity: {}
 
 web:
-  image: {repository: ghcr.io/chandanteekinavar/ledger-lite-web, tag: "", pullPolicy: IfNotPresent}
+  image: {repository: ghcr.io/chandanteekinavar/ledger-lite-web, tag: "", digest: "", pullPolicy: IfNotPresent}
   replicaCount: 2
+  # Prefer replicas on different nodes. ScheduleAnyway still lets a single-node cluster work; use
+  # DoNotSchedule to require it.
+  topologySpread: {enabled: true, maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway}
   podDisruptionBudget: {enabled: true, minAvailable: 1}
   resources:
     requests: {cpu: 10m, memory: 24Mi}
@@ -183,7 +199,7 @@ web:
   affinity: {}
 
 migrations:
-  image: {repository: ghcr.io/chandanteekinavar/ledger-lite-migrations, tag: "", pullPolicy: IfNotPresent}
+  image: {repository: ghcr.io/chandanteekinavar/ledger-lite-migrations, tag: "", digest: "", pullPolicy: IfNotPresent}
   backoffLimit: 20
   resources:
     requests: {cpu: 50m, memory: 64Mi}
@@ -191,7 +207,7 @@ migrations:
 
 reportCron:
   enabled: true
-  image: {repository: ghcr.io/chandanteekinavar/ledger-lite-report-cron, tag: "", pullPolicy: IfNotPresent}
+  image: {repository: ghcr.io/chandanteekinavar/ledger-lite-report-cron, tag: "", digest: "", pullPolicy: IfNotPresent}
   schedule: "15 0 * * *"           # UTC
   resources:
     requests: {cpu: 50m, memory: 96Mi}

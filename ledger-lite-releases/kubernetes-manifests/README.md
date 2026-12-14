@@ -12,7 +12,7 @@ api → PostgreSQL, Valkey (cache + queue), MinIO. **worker** consumes the queue
 |---|---|---|
 | 1 | `00-base/` | Namespace (`restricted` Pod Security), ServiceAccounts, `app-config`, Secrets |
 | 2 | `04-network/` | Default-deny NetworkPolicies and allow rules, HTTPRoute |
-| 3 | `01-data/` | PostgreSQL 19, Valkey 9.2, MinIO (StatefulSets + PVCs) |
+| 3 | `01-data/` | PostgreSQL 17, Valkey 9.2, MinIO (StatefulSets + PVCs) |
 | 4 | `02-jobs/` | `minio-init` (bucket, app user, policy) and `migrations` Jobs |
 | 5 | `03-apps/` | api (HPA 2–4, PDB), worker (StatefulSet), web (2, PDB), report-cron (CronJob) |
 | 6 | `05-observability/` | ServiceMonitors and alert rules |

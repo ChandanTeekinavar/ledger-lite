@@ -1,7 +1,18 @@
 {{- if .Values.postgresql.enabled }}
 {{- $name := include "ledger-lite.componentName" (dict "root" . "component" "postgres") }}
 {{- $ctx := dict "root" . "component" "postgres" }}
-{{- $cred := printf "%s-credentials" (include "ledger-lite.fullname" .) }}
+{{- $cred := .Values.postgresql.auth.existingSecret | default (printf "%s-credentials" (include "ledger-lite.fullname" .)) }}
+{{- /* 18+ keeps data in /var/lib/postgresql/<major>/docker; older versions in .../data */ -}}
+{{- $major := regexFind "^[0-9]+" (.Values.postgresql.image.tag | toString) | default "17" }}
+{{- $newLayout := ge (atoi $major) 18 }}
+{{- $existing := lookup "apps/v1" "StatefulSet" .Release.Namespace $name }}
+{{- if and $existing .Values.postgresql.persistence.enabled }}
+{{- $image := (index $existing.spec.template.spec.containers 0).image }}
+{{- $oldMajor := regexFind "[0-9]+" (regexFind ":[0-9]+" (last (splitList "/" $image))) }}
+{{- if and $oldMajor (ne $oldMajor $major) }}
+{{- fail (printf "PostgreSQL major version change %s -> %s cannot be done in place. Keep postgresql.image.tag on %s, or dump the database, delete the StatefulSet and its volume, install, and restore." $oldMajor $major $oldMajor) }}
+{{- end }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -47,6 +58,28 @@ spec:
       terminationGracePeriodSeconds: 60
       securityContext:
         {{- include "ledger-lite.podSecurityContext" (dict "uid" 70 "gid" 70 "fsGroup" true) | nindent 8 }}
+      {{- if .Values.postgresql.persistence.enabled }}
+      initContainers:
+        # Refuse to start on a volume of another major version instead of creating an empty database.
+        - name: check-data-version
+          image: {{ include "ledger-lite.depImage" .Values.postgresql.image | quote }}
+          command:
+            - sh
+            - -c
+            - |
+              for f in /volume/PG_VERSION /volume/pgdata/PG_VERSION /volume/*/docker/PG_VERSION; do
+                [ -f "$f" ] || continue
+                found=$(cat "$f")
+                if [ "$found" != "{{ $major }}" ]; then
+                  echo "volume holds PostgreSQL $found data but the image is version {{ $major }}" >&2
+                  exit 1
+                fi
+              done
+          securityContext:
+            {{- include "ledger-lite.containerSecurityContext" . | nindent 12 }}
+          volumeMounts:
+            - {name: data, mountPath: /volume}
+      {{- end }}
       containers:
         - name: postgres
           image: {{ include "ledger-lite.depImage" .Values.postgresql.image | quote }}
@@ -54,6 +87,9 @@ spec:
             - {name: postgres, containerPort: 5432}
           env:
             - {name: POSTGRES_USER, value: postgres}
+            {{- if not $newLayout }}
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+            {{- end }}
             - {name: POSTGRES_DB, value: {{ .Values.postgresql.auth.database | quote }}}
             - {name: POSTGRES_PASSWORD, valueFrom: {secretKeyRef: {name: {{ $cred }}, key: postgres-password}}}
             - {name: OWNER_PASSWORD, valueFrom: {secretKeyRef: {name: {{ $cred }}, key: owner-password}}}
@@ -76,7 +112,7 @@ spec:
           securityContext:
             {{- include "ledger-lite.containerSecurityContext" . | nindent 12 }}
           volumeMounts:
-            - {name: data, mountPath: /var/lib/postgresql}
+            - {name: data, mountPath: {{ ternary "/var/lib/postgresql" "/var/lib/postgresql/data" $newLayout }}}
             - {name: run, mountPath: /var/run/postgresql}
             - {name: tmp, mountPath: /tmp}
             - {name: dshm, mountPath: /dev/shm}

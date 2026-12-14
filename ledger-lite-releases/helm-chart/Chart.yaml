@@ -2,8 +2,8 @@ apiVersion: v2
 name: ledger-lite
 description: LedgerLite, a small invoice and receipt application (web, api, worker, migrations, nightly report) with optional bundled PostgreSQL, Valkey and MinIO.
 type: application
-version: 0.1.0
-appVersion: "0.1.0"
+version: 0.2.0
+appVersion: "0.2.0"
 kubeVersion: ">=1.30.0-0"
 home: https://github.com/ChandanTeekinavar/ledger-lite
 sources:
@@ -14,16 +14,24 @@ maintainers:
     url: https://github.com/ChandanTeekinavar
 annotations:
   artifacthub.io/changes: |
+    - kind: changed
+      description: Bundled PostgreSQL is now 17 (existing 19 volumes need a dump and restore)
     - kind: added
-      description: Initial release
+      description: Replicas of api and web are spread across nodes
+    - kind: added
+      description: existingSecret for the bundled PostgreSQL, Valkey and MinIO passwords
+    - kind: added
+      description: Images can be pinned by digest
+    - kind: security
+      description: Rebuilt images with fixes for all known HIGH CVEs; nginx security headers
   artifacthub.io/images: |
     - name: api
-      image: ghcr.io/chandanteekinavar/ledger-lite-api:0.1.0
+      image: ghcr.io/chandanteekinavar/ledger-lite-api:0.2.0
     - name: worker
-      image: ghcr.io/chandanteekinavar/ledger-lite-worker:0.1.0
+      image: ghcr.io/chandanteekinavar/ledger-lite-worker:0.2.0
     - name: web
-      image: ghcr.io/chandanteekinavar/ledger-lite-web:0.1.0
+      image: ghcr.io/chandanteekinavar/ledger-lite-web:0.2.0
     - name: migrations
-      image: ghcr.io/chandanteekinavar/ledger-lite-migrations:0.1.0
+      image: ghcr.io/chandanteekinavar/ledger-lite-migrations:0.2.0
     - name: report-cron
-      image: ghcr.io/chandanteekinavar/ledger-lite-report-cron:0.1.0
+      image: ghcr.io/chandanteekinavar/ledger-lite-report-cron:0.2.0

@@ -1,7 +1,7 @@
 {{- if .Values.valkey.enabled }}
 {{- $name := include "ledger-lite.componentName" (dict "root" . "component" "valkey") }}
 {{- $ctx := dict "root" . "component" "valkey" }}
-{{- $cred := printf "%s-credentials" (include "ledger-lite.fullname" .) }}
+{{- $cred := .Values.valkey.auth.existingSecret | default (printf "%s-credentials" (include "ledger-lite.fullname" .)) }}
 apiVersion: v1
 kind: Service
 metadata:
