@@ -448,6 +448,9 @@ Sizes are `docker images` output for `linux/amd64`, version 0.2.0.
 | Bundled `postgres` image | 26 upstream findings in its `gosu` binary, 1 of them critical; fixed only by a new upstream image |
 | Bundled `valkey` image | 3 high (busybox), fixed only by a new upstream image |
 | Bundled MinIO images | 0 high or critical |
+| `trivy config` on the rendered chart and Dockerfiles | 1 high, a false positive (the SQL setup script names `PASSWORD`) |
+
+Raw output: [docs/part1-evidence.md](docs/part1-evidence.md).
 
 - **Multi-stage:** compilers, SDKs, the pip cache and `node_modules` stay in the build stage; the final
   images contain only the runtime and the built output. Tests are not copied in.
