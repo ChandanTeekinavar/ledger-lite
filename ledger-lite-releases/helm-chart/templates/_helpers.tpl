@@ -34,9 +34,25 @@ app.kubernetes.io/managed-by: {{ .root.Release.Service }}
 app.kubernetes.io/part-of: ledgerlite
 {{- end -}}
 
-{{/* Application image: repository:(tag or appVersion) */}}
+{{/* Application image: repository:(tag or appVersion), pinned by digest when one is given. */}}
 {{- define "ledger-lite.image" -}}
 {{- printf "%s:%s" .image.repository (default .root.Chart.AppVersion .image.tag) -}}
+{{- with .image.digest }}@{{ . }}{{ end -}}
+{{- end -}}
+
+{{/* Call with (dict "root" $ "component" "api" "spread" .Values.api.topologySpread) */}}
+{{- define "ledger-lite.topologySpread" -}}
+{{- if .spread.enabled }}
+topologySpreadConstraints:
+  - maxSkew: {{ .spread.maxSkew }}
+    topologyKey: {{ .spread.topologyKey }}
+    whenUnsatisfiable: {{ .spread.whenUnsatisfiable }}
+    labelSelector:
+      matchLabels:
+        {{- include "ledger-lite.selectorLabels" . | nindent 8 }}
+    # count each rollout on its own, so old pods do not skew the placement of new ones
+    matchLabelKeys: [pod-template-hash]
+{{- end }}
 {{- end -}}
 
 {{/* Third-party image: repository[:tag][@digest] */}}
@@ -123,26 +139,81 @@ affinity:
 {{- define "ledger-lite.envFrom" -}}
 - configMapRef:
     name: {{ include "ledger-lite.fullname" . }}-config
-{{- if eq .Values.cloudProvider "local" }}
+{{- if and (eq .Values.cloudProvider "local") (not (and .Values.minio.enabled .Values.minio.auth.existingSecret)) }}
 - secretRef:
     name: {{ include "ledger-lite.storageSecret" . }}
 {{- end }}
 {{- end -}}
 
+{{/*
+Connection settings. With a user-supplied password Secret for a bundled service, the chart cannot
+read the password while rendering, so the kubelet builds the URL from it with $(VAR).
+*/}}
 {{- define "ledger-lite.databaseEnv" -}}
+{{- if and .Values.postgresql.enabled .Values.postgresql.auth.existingSecret -}}
+- name: DB_APP_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.postgresql.auth.existingSecret }}
+      key: app-password
+- name: DATABASE_URL
+  value: "postgresql+psycopg://ledgerlite_app:$(DB_APP_PASSWORD)@{{ include "ledger-lite.fullname" . }}-postgres:5432/{{ .Values.postgresql.auth.database }}"
+{{- else -}}
 - name: DATABASE_URL
   valueFrom:
     secretKeyRef:
       name: {{ include "ledger-lite.databaseSecret" . }}
       key: DATABASE_URL
 {{- end -}}
+{{- end -}}
+
+{{- define "ledger-lite.migrationsEnv" -}}
+{{- if and .Values.postgresql.enabled .Values.postgresql.auth.existingSecret -}}
+- name: DB_OWNER_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.postgresql.auth.existingSecret }}
+      key: owner-password
+- name: MIGRATIONS_DATABASE_URL
+  value: "postgresql+psycopg://ledgerlite_owner:$(DB_OWNER_PASSWORD)@{{ include "ledger-lite.fullname" . }}-postgres:5432/{{ .Values.postgresql.auth.database }}"
+{{- else -}}
+- name: MIGRATIONS_DATABASE_URL
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "ledger-lite.databaseSecret" . }}
+      key: MIGRATIONS_DATABASE_URL
+      optional: true
+{{- end -}}
+{{- end -}}
 
 {{- define "ledger-lite.redisEnv" -}}
+{{- if and .Values.valkey.enabled .Values.valkey.auth.existingSecret -}}
+- name: VALKEY_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.valkey.auth.existingSecret }}
+      key: valkey-password
+- name: REDIS_URL
+  value: "redis://:$(VALKEY_PASSWORD)@{{ include "ledger-lite.fullname" . }}-valkey:6379/0"
+{{- else -}}
 - name: REDIS_URL
   valueFrom:
     secretKeyRef:
       name: {{ include "ledger-lite.redisSecret" . }}
       key: REDIS_URL
+{{- end -}}
+{{- end -}}
+
+{{- define "ledger-lite.storageEnv" -}}
+{{- if and (include "ledger-lite.minioEnabled" .) .Values.minio.auth.existingSecret -}}
+- name: AWS_ACCESS_KEY_ID
+  value: {{ .Values.minio.auth.appUser | quote }}
+- name: AWS_SECRET_ACCESS_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.minio.auth.existingSecret }}
+      key: minio-app-password
+{{- end -}}
 {{- end -}}
 
 {{/*

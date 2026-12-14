@@ -45,6 +45,7 @@ spec:
       serviceAccountName: {{ $name }}
       {{- include "ledger-lite.podDefaults" . | nindent 6 }}
       {{- include "ledger-lite.scheduling" .Values.api | nindent 6 }}
+      {{- include "ledger-lite.topologySpread" (dict "root" . "component" "api" "spread" .Values.api.topologySpread) | nindent 6 }}
       terminationGracePeriodSeconds: 45
       securityContext:
         {{- include "ledger-lite.podSecurityContext" (dict "uid" 10001 "gid" 10001) | nindent 8 }}
@@ -60,6 +61,7 @@ spec:
             {{- include "ledger-lite.envFrom" . | nindent 12 }}
           env:
             {{- include "ledger-lite.databaseEnv" . | nindent 12 }}
+            {{- include "ledger-lite.storageEnv" . | nindent 12 }}
             {{- include "ledger-lite.redisEnv" . | nindent 12 }}
             - {name: MAX_UPLOAD_MB, value: {{ .Values.api.maxUploadMb | quote }}}
             {{- with .Values.api.extraEnv }}

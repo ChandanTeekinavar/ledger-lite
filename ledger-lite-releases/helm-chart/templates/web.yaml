@@ -42,6 +42,7 @@ spec:
       serviceAccountName: {{ $name }}
       {{- include "ledger-lite.podDefaults" . | nindent 6 }}
       {{- include "ledger-lite.scheduling" .Values.web | nindent 6 }}
+      {{- include "ledger-lite.topologySpread" (dict "root" . "component" "web" "spread" .Values.web.topologySpread) | nindent 6 }}
       securityContext:
         {{- include "ledger-lite.podSecurityContext" (dict "uid" 101 "gid" 101) | nindent 8 }}
       containers:

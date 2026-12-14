@@ -20,7 +20,7 @@ x-app-env: &app-env
 
 services:
   postgres:
-    image: postgres:17.12-alpine3.24
+    image: postgres:17.12-alpine3.25
     container_name: ledgerlite-postgres   # fixed name: scripts/dlq-test.sh uses docker exec
     environment:
       POSTGRES_USER: ledgerlite
@@ -118,7 +118,8 @@ services:
     environment:
       API_UPSTREAM: http://api:8000
     ports: ["127.0.0.1:8080:8080"]
-    depends_on: [api]
+    depends_on:
+      api: {condition: service_healthy}
     restart: unless-stopped
 
   report-cron:

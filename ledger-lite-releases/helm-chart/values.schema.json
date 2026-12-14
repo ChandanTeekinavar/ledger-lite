@@ -134,6 +134,9 @@
             },
             "appPassword": {
               "type": "string"
+            },
+            "existingSecret": {
+              "type": "string"
             }
           },
           "additionalProperties": false
@@ -227,6 +230,9 @@
           "type": "object",
           "properties": {
             "password": {
+              "type": "string"
+            },
+            "existingSecret": {
               "type": "string"
             }
           },
@@ -339,6 +345,9 @@
             },
             "appPassword": {
               "type": "string"
+            },
+            "existingSecret": {
+              "type": "string"
             }
           },
           "additionalProperties": false
@@ -404,6 +413,10 @@
                 "IfNotPresent",
                 "Never"
               ]
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^(sha256:[a-f0-9]{64})?$"
             }
           },
           "additionalProperties": false
@@ -481,6 +494,29 @@
         },
         "podAnnotations": {
           "type": "object"
+        },
+        "topologySpread": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "maxSkew": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "topologyKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "whenUnsatisfiable": {
+              "enum": [
+                "ScheduleAnyway",
+                "DoNotSchedule"
+              ]
+            }
+          }
         }
       },
       "additionalProperties": false
@@ -504,6 +540,10 @@
                 "IfNotPresent",
                 "Never"
               ]
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^(sha256:[a-f0-9]{64})?$"
             }
           },
           "additionalProperties": false
@@ -568,6 +608,10 @@
                 "IfNotPresent",
                 "Never"
               ]
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^(sha256:[a-f0-9]{64})?$"
             }
           },
           "additionalProperties": false
@@ -617,6 +661,29 @@
         },
         "podAnnotations": {
           "type": "object"
+        },
+        "topologySpread": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "maxSkew": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "topologyKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "whenUnsatisfiable": {
+              "enum": [
+                "ScheduleAnyway",
+                "DoNotSchedule"
+              ]
+            }
+          }
         }
       },
       "additionalProperties": false
@@ -640,6 +707,10 @@
                 "IfNotPresent",
                 "Never"
               ]
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^(sha256:[a-f0-9]{64})?$"
             }
           },
           "additionalProperties": false
@@ -673,6 +744,10 @@
                 "IfNotPresent",
                 "Never"
               ]
+            },
+            "digest": {
+              "type": "string",
+              "pattern": "^(sha256:[a-f0-9]{64})?$"
             }
           },
           "additionalProperties": false
