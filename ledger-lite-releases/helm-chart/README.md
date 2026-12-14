@@ -4,7 +4,7 @@ LedgerLite is a small invoice and receipt application: a React web UI, a FastAPI
 that turns receipts into PDF summaries, database migrations and a nightly usage report.
 
 ```bash
-helm install ledger-lite oci://ghcr.io/chandanteekinavar/charts/ledger-lite --version 0.1.0 \
+helm install ledger-lite oci://ghcr.io/chandanteekinavar/charts/ledger-lite --version 0.2.0 \
   --namespace ledgerlite --create-namespace --wait --wait-for-jobs
 helm test ledger-lite --namespace ledgerlite --logs
 kubectl port-forward --namespace ledgerlite service/ledger-lite-web 8080:8080   # http://127.0.0.1:8080
@@ -99,6 +99,17 @@ config:
 
 Percent-encode special characters in URLs. Restart the pods after changing a Secret you manage.
 
+The bundled services can take their passwords from your Secrets too:
+
+| Value | Keys the Secret must have |
+|---|---|
+| `postgresql.auth.existingSecret` | `postgres-password`, `owner-password`, `app-password` |
+| `valkey.auth.existingSecret` | `valkey-password` |
+| `minio.auth.existingSecret` | `minio-root-password`, `minio-app-password` |
+
+Use URL-safe characters (letters, digits, `-_.~`) in these: they are put into connection URLs as they
+are.
+
 ### AWS
 
 ```yaml
@@ -175,9 +186,25 @@ A k3s example with Envoy Gateway and Prometheus is in `examples/k3s-envoy-gatewa
 - Passwords left empty are generated on first install and stored in the Secret
   `<release>-ledger-lite-credentials` (`<release>-credentials` if the release name contains
   `ledger-lite`). It is reused on upgrade and **kept** on uninstall, together with the data volumes.
-- **GitOps** (Argo CD, or anything that runs `helm template`) cannot read that Secret back and would
-  generate new passwords on every sync. Set the passwords explicitly or use external services.
-- Upgrades: a migrations Job runs, and new api and worker pods wait for it before starting.
+- **Argo CD**, and anything else that runs `helm template`, cannot read that Secret back and would
+  generate new passwords on every sync. Use `*.auth.existingSecret` or set the passwords. Flux is not
+  affected, because it runs a real Helm install.
+- Upgrades: a migrations Job runs, and new api and worker pods wait for it before starting. Old pods
+  keep serving, so migrations must be backward compatible: see the
+  [runbook](https://github.com/ChandanTeekinavar/ledger-lite/blob/main/docs/runbook.md).
+
+## Upgrading from 0.1.0
+
+The bundled PostgreSQL changed from 19 to 17, the version managed cloud services offer. A 19 volume
+cannot be opened by 17, so the upgrade stops with an error. Either keep 19:
+
+```yaml
+postgresql:
+  image: {tag: 19.0-alpine3.25, digest: ""}
+```
+
+or dump the database, remove the release and its data (below), install 0.2.0 and restore.
+
 - Remove everything, including data:
 
 ```bash
@@ -199,6 +226,8 @@ kubectl delete pvc -n ledgerlite -l app.kubernetes.io/instance=ledger-lite
 | `worker.replicaCount` / `web.replicaCount` | `1` / `2` | Replicas |
 | `*.image.repository` / `.tag` | GHCR / chart `appVersion` | Application images |
 | `*.resources` | see `values.yaml` | Requests and limits |
+| `*.image.digest` | empty | Deploy one exact build (`sha256:...`) |
+| `api.topologySpread.*` / `web.topologySpread.*` | on, hostname, `ScheduleAnyway` | Spread replicas over nodes |
 | `ingress.enabled`, `httpRoute.enabled` | `false` | Exposure |
 | `networkPolicy.enabled` | `true` | Only this release can reach the bundled services |
 | `metrics.serviceMonitor.enabled`, `metrics.prometheusRule.enabled` | `false` | Prometheus Operator |

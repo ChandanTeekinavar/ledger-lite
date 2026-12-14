@@ -206,7 +206,7 @@ The last command should end with `Build succeeded.`
 docker run -d --name ledgerlite-postgres \
   -e POSTGRES_USER=ledgerlite -e POSTGRES_PASSWORD=ledgerlite -e POSTGRES_DB=ledgerlite \
   -p 127.0.0.1:5432:5432 -v ledgerlite-pgdata:/var/lib/postgresql/data \
-  postgres:17.9
+  postgres:17.12-alpine3.25
 
 # Valkey 8: the cache, and the job queue in local mode
 docker run -d --name ledgerlite-valkey \
@@ -429,15 +429,30 @@ account is needed, and you do **not** need Python, .NET or Node installed, only 
 
 | Image | Build context | Base (build, then runtime) | Size | Runs as | Port |
 |---|---|---|---|---|---|
-| `ledgerlite/api` | `api/` | `python:3.14.10-alpine3.24` | ~195 MB | UID 10001 | 8000 |
-| `ledgerlite/worker` | `worker/` | `dotnet/sdk:8.0.428-alpine3.24`, then `dotnet/aspnet:8.0.34-alpine3.24` + `font-dejavu` | ~143 MB | UID 1654 | 8081 |
-| `ledgerlite/web` | `web/` | `node:26.14.0-alpine3.25`, then `nginx-unprivileged:1.31.7-alpine3.24-slim` | ~19 MB | UID 101 | 8080 |
-| `ledgerlite/migrations` | `migrations/` | `python:3.14.10-alpine3.24` | ~81 MB | UID 10001 | none (Job) |
-| `ledgerlite/report-cron` | `report-cron/` | `python:3.14.10-alpine3.24` | ~134 MB | UID 10001 | none (CronJob) |
+| `ledgerlite/api` | `api/` | `python:3.14.11-alpine3.24` | 202 MB | UID 10001 | 8000 |
+| `ledgerlite/worker` | `worker/` | `dotnet/sdk:8.0.428-alpine3.24`, then `dotnet/aspnet:8.0.34-alpine3.24` + `font-dejavu` | 150 MB | UID 1654 | 8081 |
+| `ledgerlite/web` | `web/` | `node:26.14.0-alpine3.25`, then `nginx-unprivileged:1.31.7-alpine3.24-slim` | 28 MB | UID 101 | 8080 |
+| `ledgerlite/migrations` | `migrations/` | `python:3.14.11-alpine3.24` | 88 MB | UID 10001 | none (Job) |
+| `ledgerlite/report-cron` | `report-cron/` | `python:3.14.11-alpine3.24` | 141 MB | UID 10001 | none (CronJob) |
+
+Sizes are `docker images` output for `linux/amd64`, version 0.2.0.
+
+**Checks for 0.2.0** (Trivy 0.77.0, hadolint 2.14.0, kubeconform 0.7.0):
+
+| Check | Result |
+|---|---|
+| `trivy image` on the five images | 0 vulnerabilities |
+| `hadolint` on the five Dockerfiles | No findings |
+| `helm lint --strict` | Passes (info: no icon) |
+| `helm template` with every `ci/` values file, then `kubeconform -strict` | All valid |
+| Bundled `postgres` image | 26 upstream findings in its `gosu` binary, 1 of them critical; fixed only by a new upstream image |
+| Bundled `valkey` image | 3 high (busybox), fixed only by a new upstream image |
+| Bundled MinIO images | 0 high or critical |
 
 - **Multi-stage:** compilers, SDKs, the pip cache and `node_modules` stay in the build stage; the final
   images contain only the runtime and the built output. Tests are not copied in.
-- **Versions** are exact tags, the latest at the time of writing. Kept on purpose: **.NET 8**
+- **Versions** are exact tags pinned by digest. Alpine security updates are applied at build time and
+  `pip` is removed from the Python images. Kept on purpose: **.NET 8**
   (the worker targets `net8.0`, see `worker/global.json`). Python packages come from
   the exact pins in `requirements.txt`.
 - **No secrets are baked in.** Everything is configured by environment variables at run time
@@ -582,7 +597,7 @@ CTX=default
 Install and wait until everything is ready (a few minutes the first time, while images download):
 
 ```bash
-helm install ledger-lite oci://ghcr.io/chandanteekinavar/charts/ledger-lite --version 0.1.0 \
+helm install ledger-lite oci://ghcr.io/chandanteekinavar/charts/ledger-lite --version 0.2.0 \
   --namespace ledgerlite --create-namespace \
   --wait --wait-for-jobs --timeout 10m --kube-context "$CTX"
 ```
@@ -611,7 +626,7 @@ To use a hostname instead, enable an Ingress or a Gateway API HTTPRoute. For an 
 (change the class and host to yours):
 
 ```bash
-helm upgrade ledger-lite oci://ghcr.io/chandanteekinavar/charts/ledger-lite --version 0.1.0 \
+helm upgrade ledger-lite oci://ghcr.io/chandanteekinavar/charts/ledger-lite --version 0.2.0 \
   --namespace ledgerlite --reuse-values --kube-context "$CTX" \
   --set ingress.enabled=true --set ingress.className=nginx --set ingress.host=ledgerlite.example.com \
   --set-string 'ingress.annotations.nginx\.ingress\.kubernetes\.io/proxy-body-size=11m'
@@ -620,7 +635,7 @@ helm upgrade ledger-lite oci://ghcr.io/chandanteekinavar/charts/ledger-lite --ve
 For an HTTPRoute (use your Gateway's name and namespace, from `kubectl get gateway -A`):
 
 ```bash
-helm upgrade ledger-lite oci://ghcr.io/chandanteekinavar/charts/ledger-lite --version 0.1.0 \
+helm upgrade ledger-lite oci://ghcr.io/chandanteekinavar/charts/ledger-lite --version 0.2.0 \
   --namespace ledgerlite --reuse-values --kube-context "$CTX" \
   --set httpRoute.enabled=true \
   --set 'httpRoute.parentRefs[0].name=envoy-gateway' \
@@ -639,7 +654,7 @@ add `-f my-values.yaml` to the install command:
 |---|---|
 | Your own PostgreSQL, Valkey/Redis or S3-compatible storage | [chart README](ledger-lite-releases/helm-chart/README.md#choose-your-services) |
 | AWS (S3 + SQS), Google Cloud (Storage + Pub/Sub) or Azure (Blob + Service Bus) | the same page, under AWS, Google Cloud and Azure |
-| All settings | `helm show values oci://ghcr.io/chandanteekinavar/charts/ledger-lite --version 0.1.0` |
+| All settings | `helm show values oci://ghcr.io/chandanteekinavar/charts/ledger-lite --version 0.2.0` |
 
 The cloud settings have not been tested against real cloud accounts.
 
@@ -835,9 +850,9 @@ All components write one JSON object per line to stdout, with no log files.
 
 ### Deployment order and migrations
 
-1. Run `alembic upgrade head` as a Job (Helm pre-install/pre-upgrade hook or a pipeline step)
-   **before** rolling out a new api or worker version. Write each migration so the version
-   currently running keeps working (expand first, contract in a later release).
+1. `alembic upgrade head` runs as a Job **while the old version is still serving**. Every migration
+   must be backward compatible (expand first, contract in a later release): see the
+   [runbook](docs/runbook.md#migration-rule-always-backward-compatible-expand-then-contract).
 2. Concurrent runs are safe: `env.py` takes a Postgres advisory lock, so two Jobs starting together
    run one after the other.
 3. The api and worker never create or alter tables.

@@ -24,7 +24,7 @@ One-time setup on Arch (already done on this laptop):
 `sudo pacman -S docker-buildx qemu-user-static qemu-user-static-binfmt && sudo systemctl restart systemd-binfmt`
 
 ```bash
-scripts/publish-images.sh 0.1.0
+scripts/publish-images.sh 0.2.0
 ```
 
 ## 4. Make the five image packages public
@@ -38,7 +38,7 @@ GitHub → your profile → **Packages** → the package → **Package settings*
 
 ```bash
 docker logout ghcr.io
-docker buildx imagetools inspect ghcr.io/chandanteekinavar/ledger-lite-api:0.1.0   # lists amd64 and arm64
+docker buildx imagetools inspect ghcr.io/chandanteekinavar/ledger-lite-api:0.2.0   # lists amd64 and arm64
 docker login ghcr.io -u chandanteekinavar
 ```
 
@@ -47,7 +47,7 @@ docker login ghcr.io -u chandanteekinavar
 ```bash
 helm lint --strict ledger-lite-releases/helm-chart
 helm package ledger-lite-releases/helm-chart --destination /tmp/charts
-helm push /tmp/charts/ledger-lite-0.1.0.tgz oci://ghcr.io/chandanteekinavar/charts
+helm push /tmp/charts/ledger-lite-0.2.0.tgz oci://ghcr.io/chandanteekinavar/charts
 ```
 
 Then make the package `charts/ledger-lite` public, as in step 4.
@@ -56,8 +56,8 @@ Then make the package `charts/ledger-lite` public, as in step 4.
 
 ```bash
 helm registry logout ghcr.io
-helm show chart oci://ghcr.io/chandanteekinavar/charts/ledger-lite --version 0.1.0
-helm install ledger-lite oci://ghcr.io/chandanteekinavar/charts/ledger-lite --version 0.1.0 \
+helm show chart oci://ghcr.io/chandanteekinavar/charts/ledger-lite --version 0.2.0
+helm install ledger-lite oci://ghcr.io/chandanteekinavar/charts/ledger-lite --version 0.2.0 \
   -n ledgerlite-check --create-namespace --wait --wait-for-jobs --kube-context <context>
 helm test ledger-lite -n ledgerlite-check --logs --kube-context <context>
 ```
