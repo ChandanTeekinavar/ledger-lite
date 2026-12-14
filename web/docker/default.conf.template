@@ -10,6 +10,15 @@ server {
     # Receipt uploads: the api accepts 10 MB, so allow a little more at the proxy.
     client_max_body_size 11m;
 
+    server_tokens off;
+    include /etc/nginx/snippets/security-headers.conf;
+
+    gzip on;
+    gzip_vary on;
+    gzip_proxied any;
+    gzip_min_length 1024;
+    gzip_types text/plain text/css application/javascript application/json image/svg+xml;
+
     # Resolve the api name at request time, so nginx starts even if the api is not up yet.
     resolver ${NGINX_LOCAL_RESOLVERS} valid=10s ipv6=off;
 
@@ -28,11 +37,13 @@ server {
     location /assets/ {
         expires 1y;
         add_header Cache-Control "public, immutable";
+        include /etc/nginx/snippets/security-headers.conf;
         try_files $uri =404;
     }
 
     location / {
         add_header Cache-Control "no-cache";
+        include /etc/nginx/snippets/security-headers.conf;
         try_files $uri $uri/ /index.html;
     }
 }
